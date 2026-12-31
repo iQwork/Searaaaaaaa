@@ -21,19 +21,32 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
+      - name: Setup Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
 
       - name: Install dependencies
-        run: npm install --legacy-peer-deps
+        shell: bash
+        run: |
+          if [ -f bun.lock ] || [ -f bun.lockb ]; then
+            bun install --no-frozen-lockfile
+          else
+            npm install --legacy-peer-deps
+          fi
 
       - name: Build application for GitHub Pages
+        shell: bash
         env:
           VITE_BASE: /${{ github.event.repository.name }}/
         run: |
-          npm run build
+          set -euo pipefail
+          npx vite build
           cp dist/index.html dist/404.html
           touch dist/.nojekyll
 
