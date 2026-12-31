@@ -11,6 +11,8 @@ import {
   buildWhatsAppInquiryUrl,
   calculateCeramicQuantity,
   formatCurrencyAmount,
+  numInputValue,
+  parseNumInput,
   SALE_UNIT_LABELS,
 } from '../../utils/ceramic';
 import { SafeImage } from '../common/SafeImage';
@@ -154,6 +156,19 @@ export function ProductDetailModal({
                         {formatCurrencyAmount(pricing.pricePerCarton, currency)}
                       </span>
                     </div>
+                    <div>
+                      <span className="block text-[11px] text-[#6B6760]">سعر القطعة الواحدة</span>
+                      <span className="font-mono text-xl font-semibold tabular-nums text-[#3D483F]">
+                        {formatCurrencyAmount(
+                          pricing.pricePerPiece > 0
+                            ? pricing.pricePerPiece
+                            : product.piecesPerCarton > 0
+                            ? Math.round(pricing.pricePerCarton / product.piecesPerCarton)
+                            : 0,
+                          currency
+                        )}
+                      </span>
+                    </div>
                   </div>
                 ) : (
                   <div className="mt-5 border-y border-[#E2DFD9] py-3.5 text-sm text-[#5B5750]">
@@ -221,8 +236,9 @@ export function ProductDetailModal({
                       type="number"
                       min={1}
                       step={saleUnit === 'sqm' ? 0.5 : 1}
-                      value={quantity}
-                      onChange={(e) => setQuantity(Math.max(1, Number(e.target.value) || 1))}
+                      placeholder="الكمية"
+                      value={numInputValue(quantity)}
+                      onChange={(e) => setQuantity(Math.max(0, parseNumInput(e.target.value)))}
                       className="w-28 rounded-lg border border-[#D4D0C8] bg-[#FAF9F6] px-3 py-1.5 font-mono text-sm tabular-nums focus:border-[#1E1D1B] focus:bg-white focus:outline-none"
                     />
                   </div>
@@ -256,33 +272,37 @@ export function ProductDetailModal({
                 <div className="mt-6 flex flex-wrap gap-2.5">
                   {hasVisiblePrice ? (
                     <motion.button
-                      whileTap={{ scale: 0.97 }}
+                      whileHover={{ y: -2, scale: 1.01 }}
+                      whileTap={{ scale: 0.96 }}
                       type="button"
                       onClick={handleAdd}
-                      className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-[var(--store-accent,#1E1D1B)] px-6 py-3.5 text-sm font-medium text-[#F7F6F3] shadow-sm transition hover:opacity-92"
+                      className="btn-shimmer flex flex-1 items-center justify-center gap-2 rounded-xl bg-[var(--store-accent,#1E1D1B)] px-6 py-3.5 text-sm font-medium text-[#F7F6F3] shadow-md transition hover:shadow-lg"
                     >
                       {addedToast ? <Check className="h-4 w-4" /> : <ShoppingBag className="h-4 w-4" />}
                       {addedToast ? 'تمت الإضافة إلى السلة' : 'إضافة إلى السلة'}
                     </motion.button>
                   ) : isBranchMode && onRequestBranchOrder ? (
                     <motion.button
-                      whileTap={{ scale: 0.97 }}
+                      whileHover={{ y: -2, scale: 1.01 }}
+                      whileTap={{ scale: 0.96 }}
                       type="button"
-                      onClick={() => onRequestBranchOrder(product, saleUnit, quantity)}
-                      className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-[var(--store-accent,#1E1D1B)] px-6 py-3.5 text-sm font-medium text-[#F7F6F3] shadow-sm transition hover:opacity-92"
+                      onClick={() => onRequestBranchOrder(product, saleUnit, Math.max(1, quantity))}
+                      className="btn-shimmer flex flex-1 items-center justify-center gap-2 rounded-xl bg-[var(--store-accent,#1E1D1B)] px-6 py-3.5 text-sm font-medium text-[#F7F6F3] shadow-md transition hover:shadow-lg"
                     >
-                      إرسال طلب عبر الفرع
+                      إرسال طلب مباشر
                     </motion.button>
                   ) : (
-                    <a
+                    <motion.a
+                      whileHover={{ y: -2 }}
+                      whileTap={{ scale: 0.97 }}
                       href={whatsappUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#1E1D1B] px-6 py-3.5 text-sm font-medium text-[#F7F6F3] transition hover:bg-[#35332E]"
+                      className="btn-shimmer flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#1E1D1B] px-6 py-3.5 text-sm font-medium text-[#F7F6F3] shadow-md transition hover:bg-[#35332E]"
                     >
                       <MessageCircle className="h-4 w-4" />
                       الاستفسار عن السعر عبر واتساب
-                    </a>
+                    </motion.a>
                   )}
 
                   {hasVisiblePrice && allowWhatsAppWhenPricesShown && (

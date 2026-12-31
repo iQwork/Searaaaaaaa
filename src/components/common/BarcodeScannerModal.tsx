@@ -34,6 +34,8 @@ import {
   formatCurrencyAmount,
   generateOrderNumber,
   IRAQI_GOVERNORATES,
+  numInputValue,
+  parseNumInput,
   SALE_UNIT_LABELS,
 } from '../../utils/ceramic';
 import { SafeImage } from './SafeImage';
@@ -672,8 +674,9 @@ export function BarcodeScannerModal({
                           type="number"
                           min={1}
                           step={unit === 'sqm' ? 0.5 : 1}
-                          value={qty}
-                          onChange={(e) => setQty(Math.max(1, Number(e.target.value) || 1))}
+                          placeholder="الكمية"
+                          value={numInputValue(qty)}
+                          onChange={(e) => setQty(Math.max(0, parseNumInput(e.target.value)))}
                           className="w-24 rounded-lg border border-[#D4D0C8] px-3 py-2 font-mono text-xs"
                         />
                         <button
@@ -703,8 +706,8 @@ export function BarcodeScannerModal({
                           <input
                             type="number"
                             min={1}
-                            value={stockDelta}
-                            onChange={(e) => setStockDelta(Math.max(1, Number(e.target.value) || 1))}
+                            value={numInputValue(stockDelta)}
+                            onChange={(e) => setStockDelta(Math.max(0, parseNumInput(e.target.value)))}
                             placeholder="عدد الكارتونات"
                             className="rounded-lg border border-[#D4D0C8] px-2.5 py-2 font-mono text-xs"
                           />

@@ -9,9 +9,11 @@ import type {
   WarehouseRecord,
 } from '../../types/commerce';
 import { adjustInventoryWithLedger } from '../../services/firestoreService';
-import { exportToCsv, formatDateTime, sanitizeDocId } from '../../utils/ceramic';
+import { exportToCsv, formatDateTime, numInputValue, parseNumInput, sanitizeDocId } from '../../utils/ceramic';
+import { exportTablePdf } from '../../utils/pdfExport';
+import { useStore } from '../../contexts/StoreContext';
 
-import { ScanLine } from 'lucide-react';
+import { FileDown, ScanLine } from 'lucide-react';
 
 interface Props {
   products: ProductRecord[];
@@ -46,13 +48,15 @@ export function AdminInventoryTab({
   onRefresh,
   onNotify,
 }: Props) {
+  const { settings } = useStore();
   const [prodId, setProdId] = useState(products[0]?.id || '');
   const [selectedWarehouseId, setSelectedWarehouseId] = useState(warehouses[0]?.id || 'main_warehouse');
   const [warehouseFilter, setWarehouseFilter] = useState('all');
   const [movType, setMovType] = useState<MovementType>('purchase_in');
-  const [cartons, setCartons] = useState(10);
+  const [cartons, setCartons] = useState(0);
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   // Create warehouse form
   const [whName, setWhName] = useState('');
@@ -129,6 +133,10 @@ export function AdminInventoryTab({
     const targetProd = productsMap[prodId || products[0]?.id || ''];
     if (!targetProd) {
       onNotify('اختر منتجاً أولاً.');
+      return;
+    }
+    if (cartons <= 0) {
+      onNotify('يرجى إدخال عدد الكارتونات أكبر من صفر.');
       return;
     }
     const targetWhId = selectedWarehouseId || warehouses[0]?.id || 'main_warehouse';
@@ -232,8 +240,8 @@ export function AdminInventoryTab({
         <input
           type="number"
           min={1}
-          value={cartons}
-          onChange={(e) => setCartons(Math.max(1, Number(e.target.value)))}
+          value={numInputValue(cartons)}
+          onChange={(e) => setCartons(Math.max(0, parseNumInput(e.target.value)))}
           placeholder="عدد الكارتونات"
           className="border border-[#D4D0C8] px-3 py-2 font-mono text-sm"
         />
@@ -266,6 +274,51 @@ export function AdminInventoryTab({
             </select>
             <button
               type="button"
+              disabled={exportingPdf}
+              onClick={async () => {
+                setExportingPdf(true);
+                try {
+                  await exportTablePdf({
+                    titleAr: 'تقرير أرصدة المخزون',
+                    titleEn: 'Inventory Stock Report',
+                    storeName: settings.storeName,
+                    storeLogoUrl: settings.logoUrl,
+                    accentColor: settings.accentColor,
+                    columns: [
+                      { headerAr: 'المستودع', headerEn: 'Warehouse', align: 'right' },
+                      { headerAr: 'المنتج', headerEn: 'Product', align: 'right' },
+                      { headerAr: 'المتاح (ك)', headerEn: 'Avail', align: 'center' },
+                      { headerAr: 'محجوز', headerEn: 'Res', align: 'center' },
+                      { headerAr: 'الأمتار', headerEn: 'm²', align: 'center' },
+                      { headerAr: 'القطع', headerEn: 'Pcs', align: 'center' },
+                      { headerAr: 'تالف', headerEn: 'Dmg', align: 'center' },
+                      { headerAr: 'مرتجع', headerEn: 'Ret', align: 'center' },
+                    ],
+                    rows: filteredInventory.map((inv) => [
+                      warehouseMap[inv.warehouseId]?.name || inv.warehouseId,
+                      productsMap[inv.productId]?.name || inv.productId,
+                      inv.cartonsAvailable,
+                      inv.cartonsReserved,
+                      inv.totalSqmAvailable,
+                      inv.totalPiecesAvailable,
+                      inv.cartonsDamaged,
+                      inv.cartonsReturned,
+                    ]),
+                    footerNote: settings.invoiceFooterNote,
+                    filename: 'inventory-report.pdf',
+                    orientation: 'landscape',
+                  });
+                } finally {
+                  setExportingPdf(false);
+                }
+              }}
+              className="flex items-center gap-1 bg-[#1E1D1B] px-3 py-1 text-xs text-white disabled:opacity-50"
+            >
+              <FileDown className="h-3.5 w-3.5" />
+              {exportingPdf ? 'جارٍ التصدير...' : 'تصدير PDF'}
+            </button>
+            <button
+              type="button"
               onClick={() =>
                 exportToCsv(
                   'inventory-report.csv',
@@ -284,7 +337,7 @@ export function AdminInventoryTab({
               }
               className="border border-[#D4D0C8] px-3 py-1 text-xs"
             >
-              تصدير تقرير المخزون
+              CSV
             </button>
           </div>
         </div>

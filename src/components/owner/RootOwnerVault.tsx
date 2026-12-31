@@ -3,12 +3,14 @@ import {
   collection,
   deleteDoc,
   doc,
+  getCountFromServer,
   getDocs,
   limit,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import { Copy, Lock, LogOut, QrCode, ShieldCheck, Trash2, UserPlus, Check, RefreshCw } from 'lucide-react';
 import { auth, db, ROOT_OWNER_EMAIL, writeAuditLog } from '../../firebase';
@@ -23,8 +25,17 @@ import type {
   BranchUserRecord,
   OrderRecord,
   PendingInviteRecord,
+  SystemSettingsRecord,
 } from '../../types/commerce';
-import { buildAppUrl, emailToInviteId, sanitizeDocId, sanitizeImageUrl } from '../../utils/ceramic';
+import {
+  buildAppUrl,
+  emailToInviteId,
+  numInputValue,
+  parseNumInput,
+  sanitizeDocId,
+  sanitizeHexColor,
+  sanitizeImageUrl,
+} from '../../utils/ceramic';
 import { BranchQrCard } from '../common/CodeWidgets';
 import { BranchPricingEditor } from '../common/BranchPricingEditor';
 
@@ -65,7 +76,19 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
   const [gateError, setGateError] = useState('');
   const [gateLoading, setGateLoading] = useState(false);
 
-  const [tab, setTab] = useState<'admins' | 'branches' | 'pricing' | 'setup'>('admins');
+  const [tab, setTab] = useState<'admins' | 'branches' | 'pricing' | 'settings' | 'setup'>('admins');
+  const [sDraft, setSDraft] = useState<SystemSettingsRecord>(settings);
+  const [settingsDirty, setSettingsDirty] = useState(false);
+  const [toggleBusy, setToggleBusy] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!settingsDirty) setSDraft(settings);
+  }, [settings, settingsDirty]);
+
+  const updateSDraft = (fn: (d: SystemSettingsRecord) => SystemSettingsRecord) => {
+    setSettingsDirty(true);
+    setSDraft(fn);
+  };
   const [admins, setAdmins] = useState<AdministratorRecord[]>([]);
   const [branches, setBranches] = useState<BranchRecord[]>([]);
   const [branchUsers, setBranchUsers] = useState<BranchUserRecord[]>([]);
@@ -136,14 +159,13 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
   const loadVaultData = useCallback(async () => {
     if (role !== 'root_owner' || !vaultToken) return;
     try {
-      const [aSnap, bSnap, buSnap, invSnap, bpSnap, vSnap, oSnap] = await Promise.all([
+      const [aSnap, bSnap, buSnap, invSnap, bpSnap, oSnap] = await Promise.all([
         getDocs(query(collection(db, 'administrators'), limit(50))),
         getDocs(query(collection(db, 'branches'), limit(100))),
         getDocs(query(collection(db, 'branchUsers'), limit(100))),
         getDocs(query(collection(db, 'pendingInvites'), limit(150))),
         getDocs(query(collection(db, 'branchPricing'), limit(300))),
-        getDocs(query(collection(db, 'branchVisits'), limit(500))),
-        getDocs(query(collection(db, 'orders'), limit(200))),
+        getDocs(query(collection(db, 'orders'), limit(120))),
       ]);
       setAdmins(aSnap.docs.map((d) => d.data() as AdministratorRecord));
       const bList = bSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BranchRecord, 'id'>) }));
@@ -161,11 +183,20 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
         map[d.id] = { id: d.id, ...(d.data() as Omit<BranchPricingRecord, 'id'>) };
       }
       setBranchPricing(map);
+      // Server-side counts (1 read per 1,000 docs instead of downloading 500 docs)
       const vc: Record<string, number> = {};
-      for (const d of vSnap.docs) {
-        const bid = String(d.data()?.branchId || '');
-        if (bid) vc[bid] = (vc[bid] || 0) + 1;
-      }
+      await Promise.all(
+        bList.map(async (b) => {
+          try {
+            const cnt = await getCountFromServer(
+              query(collection(db, 'branchVisits'), where('branchId', '==', b.slug))
+            );
+            vc[b.slug] = cnt.data().count;
+          } catch {
+            vc[b.slug] = 0;
+          }
+        })
+      );
       setBranchVisits(vc);
       setAllOrders(oSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<OrderRecord, 'id'>) })));
     } catch (err) {
@@ -299,6 +330,7 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
         city: branchCity.trim(),
         address: '',
         mapUrl: '',
+        displayLabel: 'واجهة مبيعات',
         isActive: true,
         hideAllPrices: true,
         allowBranchPriceToggle: branchAllowPriceToggle,
@@ -490,6 +522,102 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
     }
   };
 
+  const handleVaultInstantToggle = async (
+    key:
+      | 'showMainStorePrices'
+      | 'showProducts'
+      | 'adsEnabled'
+      | 'ordersEnabled'
+      | 'allowWhatsAppWhenPricesShown',
+    nextVal: boolean,
+    label: string
+  ) => {
+    setToggleBusy(key);
+    try {
+      setSDraft((d) => ({ ...d, [key]: nextVal }));
+      await setDoc(
+        doc(db, 'systemSettings', 'global'),
+        { [key]: nextVal, updatedAt: serverTimestamp() },
+        { merge: true }
+      );
+      await writeAuditLog({
+        actorRole: 'root_owner',
+        action: 'instant_toggle_setting',
+        targetCollection: 'systemSettings',
+        targetId: 'global',
+        summary: `تغيير فوري من خزنة المبرمج: ${label} = ${nextVal ? 'مفعّل' : 'معطّل'}`,
+      });
+      setNotice(`تم تحديث «${label}» فوراً بدون إعادة تحميل.`);
+    } catch (err) {
+      setSDraft((d) => ({ ...d, [key]: settings[key] }));
+      setNotice(err instanceof Error ? err.message : 'تعذر حفظ التغيير.');
+    } finally {
+      setToggleBusy(null);
+    }
+  };
+
+  const handleVaultSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanLogo = sanitizeImageUrl(sDraft.logoUrl);
+    if (sDraft.logoUrl?.trim() && !cleanLogo) {
+      setNotice('رابط الشعار غير صالح (استخدم http/https).');
+      return;
+    }
+    const cleanHero = sanitizeImageUrl(sDraft.heroImageUrl);
+    if (sDraft.heroImageUrl?.trim() && !cleanHero) {
+      setNotice('رابط صورة الواجهة غير صالح (استخدم http/https).');
+      return;
+    }
+    try {
+      await setDoc(
+        doc(db, 'systemSettings', 'global'),
+        {
+          storeName: sDraft.storeName.trim() || 'قصر السيراميك',
+          storeTagline: (sDraft.storeTagline || '').trim(),
+          description: (sDraft.description || '').trim(),
+          logoUrl: cleanLogo,
+          accentColor: sanitizeHexColor(sDraft.accentColor, '#1E1D1B'),
+          whatsappNumber: sDraft.whatsappNumber.trim() || '07737734961',
+          phone: (sDraft.phone || '').trim(),
+          address: (sDraft.address || '').trim(),
+          workingHours: (sDraft.workingHours || '').trim().slice(0, 160),
+          mapUrl: sanitizeImageUrl(sDraft.mapUrl),
+          instagramUrl: sanitizeImageUrl(sDraft.instagramUrl),
+          facebookUrl: sanitizeImageUrl(sDraft.facebookUrl),
+          currency: (sDraft.currency || 'IQD').trim().slice(0, 10),
+          heroTitle: (sDraft.heroTitle || '').trim().slice(0, 160),
+          heroSubtitle: (sDraft.heroSubtitle || '').trim().slice(0, 320),
+          heroImageUrl: cleanHero,
+          heroCtaText: (sDraft.heroCtaText || '').trim().slice(0, 60),
+          deliveryFee: Math.max(0, Number(sDraft.deliveryFee) || 0),
+          lowStockThreshold: Math.max(0, Math.round(Number(sDraft.lowStockThreshold) || 0)),
+          invoiceFooterNote: (sDraft.invoiceFooterNote || '').trim().slice(0, 400),
+          deliveryPolicy: (sDraft.deliveryPolicy || '').trim(),
+          returnPolicy: (sDraft.returnPolicy || '').trim(),
+          exchangePolicy: (sDraft.exchangePolicy || '').trim(),
+          showMainStorePrices: sDraft.showMainStorePrices,
+          showProducts: sDraft.showProducts,
+          adsEnabled: sDraft.adsEnabled !== false,
+          ordersEnabled: sDraft.ordersEnabled,
+          allowWhatsAppWhenPricesShown: sDraft.allowWhatsAppWhenPricesShown !== false,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      setSettingsDirty(false);
+      await writeAuditLog({
+        actorRole: 'root_owner',
+        action: 'update_settings',
+        targetCollection: 'systemSettings',
+        targetId: 'global',
+        summary: 'حفظ إعدادات المتجر الرئيسية من خزنة المبرمج',
+      });
+      setNotice('تم حفظ جميع إعدادات المتجر الرئيسية وتطبيقها فوراً.');
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'فشل حفظ الإعدادات.');
+    }
+  };
+
   const handleInitCatalog = async () => {
     try {
       setNotice('جارٍ تهيئة الأقسام والمنتجات الأساسية والمستودع...');
@@ -653,8 +781,9 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
         <div className="mb-6 flex flex-wrap gap-2 border-b border-[#2E2C28] pb-4">
           {[
             { id: 'admins', label: 'المديرون والصلاحيات' },
-            { id: 'branches', label: 'الفروع وQR وحسابات المندوبين' },
-            { id: 'pricing', label: 'التسعير الخاص للفروع' },
+            { id: 'branches', label: 'واجهات المبيعات وQR' },
+            { id: 'pricing', label: 'التسعير الخاص' },
+            { id: 'settings', label: 'إعدادات المتجر الرئيسية' },
             { id: 'setup', label: 'تهيئة النظام' },
           ].map((t) => (
             <button
@@ -1157,6 +1286,82 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
               })()
             )}
           </div>
+        )}
+
+        {tab === 'settings' && (
+          <form onSubmit={handleVaultSaveSettings} className="max-w-5xl space-y-6">
+            <div className="space-y-4 border border-[#2E2C28] bg-[#1C1A17] p-6">
+              <div>
+                <h2 className="text-lg font-semibold text-white">إعدادات المتجر الرئيسية (حصراً للمبرمج)</h2>
+                <p className="mt-1 text-xs text-[#A39E93]">
+                  تُطبّق جميع المفاتيح فوراً على المتجر بدون إعادة تحميل. المديرون العاديون يرون فقط أجور التوصيل وتنبيه المخزون وتذييل الفاتورة والوصف والسياسات.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {[
+                  { key: 'showMainStorePrices' as const, label: 'إظهار الأسعار في المتجر الرئيسي', value: settings.showMainStorePrices },
+                  { key: 'showProducts' as const, label: 'إظهار المنتجات', value: settings.showProducts },
+                  { key: 'ordersEnabled' as const, label: 'استقبال الطلبات', value: settings.ordersEnabled },
+                  { key: 'adsEnabled' as const, label: 'عرض الإعلانات', value: settings.adsEnabled !== false },
+                  { key: 'allowWhatsAppWhenPricesShown' as const, label: 'زر واتساب بجانب السلة', value: settings.allowWhatsAppWhenPricesShown !== false },
+                ].map((sw) => (
+                  <button
+                    key={sw.key}
+                    type="button"
+                    disabled={toggleBusy === sw.key}
+                    onClick={() => void handleVaultInstantToggle(sw.key, !sw.value, sw.label)}
+                    className={`flex items-center justify-between border px-4 py-3 text-xs font-medium transition ${
+                      sw.value
+                        ? 'border-emerald-700 bg-emerald-950/50 text-emerald-100'
+                        : 'border-[#3E3B35] bg-[#141311] text-[#A39E93]'
+                    }`}
+                  >
+                    <span>{sw.label}</span>
+                    <span>{sw.value ? 'مفعّل' : 'موقوف'}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 border border-[#2E2C28] bg-[#1C1A17] p-6 sm:grid-cols-2">
+              <div className="sm:col-span-2">
+                <h3 className="text-sm font-semibold text-[#D8CBB8]">الهوية والواجهة الرئيسية (Hero)</h3>
+              </div>
+              <input placeholder="اسم المعرض" value={sDraft.storeName} onChange={(e) => updateSDraft((d) => ({ ...d, storeName: e.target.value }))} className="border border-[#3E3B35] bg-[#141311] px-3 py-2 text-sm text-white" />
+              <input placeholder="الشعار الفرعي (Tagline)" value={sDraft.storeTagline || ''} onChange={(e) => updateSDraft((d) => ({ ...d, storeTagline: e.target.value }))} className="border border-[#3E3B35] bg-[#141311] px-3 py-2 text-sm text-white" />
+              <input placeholder="العنوان الرئيسي للواجهة" value={sDraft.heroTitle || ''} onChange={(e) => updateSDraft((d) => ({ ...d, heroTitle: e.target.value }))} className="border border-[#3E3B35] bg-[#141311] px-3 py-2 text-sm text-white" />
+              <input placeholder="نص الزر الرئيسي (CTA)" value={sDraft.heroCtaText || ''} onChange={(e) => updateSDraft((d) => ({ ...d, heroCtaText: e.target.value }))} className="border border-[#3E3B35] bg-[#141311] px-3 py-2 text-sm text-white" />
+              <input placeholder="الوصف أسفل العنوان الرئيسي" value={sDraft.heroSubtitle || ''} onChange={(e) => updateSDraft((d) => ({ ...d, heroSubtitle: e.target.value }))} className="border border-[#3E3B35] bg-[#141311] px-3 py-2 text-sm text-white sm:col-span-2" />
+              <input placeholder="رابط صورة الواجهة (URL)" dir="ltr" value={sDraft.heroImageUrl || ''} onChange={(e) => updateSDraft((d) => ({ ...d, heroImageUrl: e.target.value }))} className="border border-[#3E3B35] bg-[#141311] px-3 py-2 text-sm text-white" />
+              <input placeholder="رابط الشعار (Logo URL)" dir="ltr" value={sDraft.logoUrl || ''} onChange={(e) => updateSDraft((d) => ({ ...d, logoUrl: e.target.value }))} className="border border-[#3E3B35] bg-[#141311] px-3 py-2 text-sm text-white" />
+              <input placeholder="رقم واتساب" dir="ltr" value={sDraft.whatsappNumber} onChange={(e) => updateSDraft((d) => ({ ...d, whatsappNumber: e.target.value }))} className="border border-[#3E3B35] bg-[#141311] px-3 py-2 font-mono text-sm text-white" />
+              <input placeholder="رقم الهاتف" dir="ltr" value={sDraft.phone || ''} onChange={(e) => updateSDraft((d) => ({ ...d, phone: e.target.value }))} className="border border-[#3E3B35] bg-[#141311] px-3 py-2 font-mono text-sm text-white" />
+              <input placeholder="العنوان" value={sDraft.address || ''} onChange={(e) => updateSDraft((d) => ({ ...d, address: e.target.value }))} className="border border-[#3E3B35] bg-[#141311] px-3 py-2 text-sm text-white" />
+              <input placeholder="أوقات العمل" value={sDraft.workingHours || ''} onChange={(e) => updateSDraft((d) => ({ ...d, workingHours: e.target.value }))} className="border border-[#3E3B35] bg-[#141311] px-3 py-2 text-sm text-white" />
+              <select value={sDraft.currency || 'IQD'} onChange={(e) => updateSDraft((d) => ({ ...d, currency: e.target.value }))} className="border border-[#3E3B35] bg-[#141311] px-3 py-2 text-sm text-white">
+                <option value="IQD">دينار عراقي (IQD)</option>
+                <option value="USD">دولار أمريكي (USD)</option>
+              </select>
+              <div className="flex items-center gap-2">
+                <input type="color" value={sanitizeHexColor(sDraft.accentColor, '#1E1D1B')} onChange={(e) => updateSDraft((d) => ({ ...d, accentColor: e.target.value }))} className="h-9 w-12 bg-transparent" />
+                <input dir="ltr" value={sDraft.accentColor || '#1E1D1B'} onChange={(e) => updateSDraft((d) => ({ ...d, accentColor: e.target.value }))} className="flex-1 border border-[#3E3B35] bg-[#141311] px-3 py-2 font-mono text-xs text-white" />
+              </div>
+              <input placeholder="رابط الخريطة (Google Maps)" dir="ltr" value={sDraft.mapUrl || ''} onChange={(e) => updateSDraft((d) => ({ ...d, mapUrl: e.target.value }))} className="border border-[#3E3B35] bg-[#141311] px-3 py-2 text-sm text-white sm:col-span-2" />
+              <input placeholder="إنستغرام (URL)" dir="ltr" value={sDraft.instagramUrl || ''} onChange={(e) => updateSDraft((d) => ({ ...d, instagramUrl: e.target.value }))} className="border border-[#3E3B35] bg-[#141311] px-3 py-2 text-sm text-white" />
+              <input placeholder="فيسبوك (URL)" dir="ltr" value={sDraft.facebookUrl || ''} onChange={(e) => updateSDraft((d) => ({ ...d, facebookUrl: e.target.value }))} className="border border-[#3E3B35] bg-[#141311] px-3 py-2 text-sm text-white" />
+              <input type="number" min={0} placeholder="أجور التوصيل (IQD)" value={numInputValue(sDraft.deliveryFee ?? 0)} onChange={(e) => updateSDraft((d) => ({ ...d, deliveryFee: Math.max(0, parseNumInput(e.target.value)) }))} className="border border-[#3E3B35] bg-[#141311] px-3 py-2 font-mono text-sm text-white" />
+              <input type="number" min={0} placeholder="تنبيه المخزون المنخفض (كارتون)" value={numInputValue(sDraft.lowStockThreshold ?? 0)} onChange={(e) => updateSDraft((d) => ({ ...d, lowStockThreshold: Math.max(0, Math.round(parseNumInput(e.target.value))) }))} className="border border-[#3E3B35] bg-[#141311] px-3 py-2 font-mono text-sm text-white" />
+              <input placeholder="ملاحظة تذييل الفاتورة المطبوعة" value={sDraft.invoiceFooterNote || ''} onChange={(e) => updateSDraft((d) => ({ ...d, invoiceFooterNote: e.target.value }))} className="border border-[#3E3B35] bg-[#141311] px-3 py-2 text-sm text-white sm:col-span-2" />
+              <textarea rows={2} placeholder="وصف المعرض" value={sDraft.description || ''} onChange={(e) => updateSDraft((d) => ({ ...d, description: e.target.value }))} className="border border-[#3E3B35] bg-[#141311] px-3 py-2 text-sm text-white sm:col-span-2" />
+              <textarea rows={2} placeholder="سياسة التوصيل" value={sDraft.deliveryPolicy || ''} onChange={(e) => updateSDraft((d) => ({ ...d, deliveryPolicy: e.target.value }))} className="border border-[#3E3B35] bg-[#141311] px-3 py-2 text-xs text-white" />
+              <textarea rows={2} placeholder="سياسة الاستبدال" value={sDraft.exchangePolicy || ''} onChange={(e) => updateSDraft((d) => ({ ...d, exchangePolicy: e.target.value }))} className="border border-[#3E3B35] bg-[#141311] px-3 py-2 text-xs text-white" />
+              <textarea rows={2} placeholder="سياسة الإرجاع" value={sDraft.returnPolicy || ''} onChange={(e) => updateSDraft((d) => ({ ...d, returnPolicy: e.target.value }))} className="border border-[#3E3B35] bg-[#141311] px-3 py-2 text-xs text-white sm:col-span-2" />
+            </div>
+
+            <button type="submit" className="bg-[#F7F6F3] px-8 py-3 text-sm font-medium text-[#171717] hover:bg-white">
+              حفظ جميع إعدادات المتجر الرئيسية
+            </button>
+          </form>
         )}
 
         {tab === 'setup' && (

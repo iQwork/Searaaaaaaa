@@ -32,6 +32,8 @@ import {
   formatCurrencyAmount,
   generateOrderNumber,
   IRAQI_GOVERNORATES,
+  numInputValue,
+  parseNumInput,
   SALE_UNIT_LABELS,
 } from '../../utils/ceramic';
 import { SafeImage } from '../common/SafeImage';
@@ -294,7 +296,9 @@ export function StandaloneProductPage({
               <SafeImage src={settings.logoUrl} alt={settings.storeName} className="h-8 w-8 object-contain" />
             )}
             <span className="font-display text-xl font-bold">
-              {isBranchMode && branch ? branch.name : settings.storeName}
+              {isBranchMode && branch
+                ? branch.storefrontTitle?.trim() || branch.name
+                : settings.storeName}
             </span>
           </div>
           <button
@@ -441,6 +445,19 @@ export function StandaloneProductPage({
                         {formatCurrencyAmount(activePricing.pricePerCarton, settings.currency)}
                       </span>
                     </div>
+                    <div>
+                      <span className="block text-[11px] text-[#6B6760]">سعر القطعة الواحدة</span>
+                      <span className="font-mono text-xl font-semibold tabular-nums text-[#3D483F]">
+                        {formatCurrencyAmount(
+                          activePricing.pricePerPiece > 0
+                            ? activePricing.pricePerPiece
+                            : product.piecesPerCarton > 0
+                            ? Math.round(activePricing.pricePerCarton / product.piecesPerCarton)
+                            : 0,
+                          settings.currency
+                        )}
+                      </span>
+                    </div>
                   </div>
                 ) : (
                   <div className="mt-5 rounded-2xl bg-[#FAF9F6] px-5 py-3.5 text-xs leading-relaxed text-[#4A4741]">
@@ -477,8 +494,9 @@ export function StandaloneProductPage({
                       type="number"
                       min={1}
                       step={saleUnit === 'sqm' ? 0.5 : 1}
-                      value={quantity}
-                      onChange={(e) => setQuantity(Math.max(1, Number(e.target.value) || 1))}
+                      placeholder="الكمية"
+                      value={numInputValue(quantity)}
+                      onChange={(e) => setQuantity(Math.max(0, parseNumInput(e.target.value)))}
                       className="w-28 rounded-xl border border-[#D4D0C8] bg-white px-3 py-2 font-mono text-sm font-semibold"
                     />
                     <span className="text-xs text-[#6B6760]">{SALE_UNIT_LABELS[saleUnit]}</span>
@@ -598,14 +616,16 @@ export function StandaloneProductPage({
                   )}
 
                   <div className="flex flex-wrap gap-3 pt-1">
-                    <button
+                    <motion.button
+                      whileHover={{ y: -2, scale: 1.01 }}
+                      whileTap={{ scale: 0.97 }}
                       type="submit"
                       disabled={submitting || !settings.ordersEnabled}
-                      className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-[var(--store-accent,#1E1D1B)] px-6 py-3.5 text-sm font-semibold text-white shadow-sm transition hover:opacity-92 disabled:opacity-45"
+                      className="btn-shimmer flex flex-1 items-center justify-center gap-2 rounded-xl bg-[var(--store-accent,#1E1D1B)] px-6 py-3.5 text-sm font-semibold text-white shadow-md transition hover:shadow-lg disabled:opacity-45"
                     >
                       <ShieldCheck className="h-4 w-4" />
                       {submitting ? 'جارٍ تسجيل الطلب...' : 'تأكيد وإرسال الطلب'}
-                    </button>
+                    </motion.button>
                     {(!hasValidPrice || settings.allowWhatsAppWhenPricesShown !== false) && (
                       <a
                         href={whatsappUrl}

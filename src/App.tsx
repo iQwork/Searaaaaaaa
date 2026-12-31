@@ -1,12 +1,37 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { AuthProvider } from './contexts/AuthContext';
 import { StoreProvider } from './contexts/StoreContext';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { StorefrontView } from './components/store/StorefrontView';
-import { StandaloneProductPage } from './components/store/StandaloneProductPage';
-import { RootOwnerVault } from './components/owner/RootOwnerVault';
-import { AdminDashboard } from './components/admin/AdminDashboard';
-import { BranchPortal } from './components/branch-portal/BranchPortal';
+
+const StandaloneProductPage = lazy(() =>
+  import('./components/store/StandaloneProductPage').then((m) => ({
+    default: m.StandaloneProductPage,
+  }))
+);
+const RootOwnerVault = lazy(() =>
+  import('./components/owner/RootOwnerVault').then((m) => ({
+    default: m.RootOwnerVault,
+  }))
+);
+const AdminDashboard = lazy(() =>
+  import('./components/admin/AdminDashboard').then((m) => ({
+    default: m.AdminDashboard,
+  }))
+);
+const BranchPortal = lazy(() =>
+  import('./components/branch-portal/BranchPortal').then((m) => ({
+    default: m.BranchPortal,
+  }))
+);
+
+function RouteLoadingFallback() {
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-[#F7F6F3] text-sm text-[#6B6760]">
+      جارٍ التحميل...
+    </div>
+  );
+}
 
 const BASE_PATH = (import.meta.env.BASE_URL || '/').replace(/\/+$/, '');
 
@@ -48,17 +73,29 @@ function RouterShell() {
 
   // 1. Secret Root Owner Vault (zero links from storefront or admin dashboard)
   if (normalizedPath === '/sys-root-vault') {
-    return <RootOwnerVault onNavigate={navigate} />;
+    return (
+      <Suspense fallback={<RouteLoadingFallback />}>
+        <RootOwnerVault onNavigate={navigate} />
+      </Suspense>
+    );
   }
 
   // 2. Main Administrator Commercial Dashboard
   if (normalizedPath === '/admin') {
-    return <AdminDashboard onNavigate={navigate} />;
+    return (
+      <Suspense fallback={<RouteLoadingFallback />}>
+        <AdminDashboard onNavigate={navigate} />
+      </Suspense>
+    );
   }
 
   // 3. Branch Operator Orders Portal (scoped to single branchId)
   if (normalizedPath === '/branch-portal') {
-    return <BranchPortal onNavigate={navigate} />;
+    return (
+      <Suspense fallback={<RouteLoadingFallback />}>
+        <BranchPortal onNavigate={navigate} />
+      </Suspense>
+    );
   }
 
   // 4. Standalone External QR/Barcode Product Page: /p/:productId or /product/:productId
@@ -68,11 +105,15 @@ function RouterShell() {
       : normalizedPath.slice(9);
     const idOrSku = decodeURIComponent(rawSeg.split('/')[0] || '').trim();
     if (idOrSku) {
-      return <StandaloneProductPage productIdOrSku={idOrSku} onNavigate={navigate} />;
+      return (
+        <Suspense fallback={<RouteLoadingFallback />}>
+          <StandaloneProductPage productIdOrSku={idOrSku} onNavigate={navigate} />
+        </Suspense>
+      );
     }
   }
 
-  // 5. Independent Branch Storefront Link: /branch/:slug
+  // 5. Independent Sales Storefront Link: /branch/:slug
   if (normalizedPath.startsWith('/branch/')) {
     const slug = decodeURIComponent(normalizedPath.replace('/branch/', '').split('/')[0] || '').trim();
     return <StorefrontView branchSlug={slug} onNavigate={navigate} />;

@@ -6,7 +6,7 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
-import { Plus, Trash2, Printer, Eye, EyeOff, Edit3 } from 'lucide-react';
+import { Plus, Trash2, Printer, Eye, EyeOff, Edit3, FileDown } from 'lucide-react';
 import { auth, db, writeAuditLog } from '../../firebase';
 import type {
   CategoryRecord,
@@ -20,12 +20,16 @@ import type {
 } from '../../types/commerce';
 import { adjustInventoryWithLedger } from '../../services/firestoreService';
 import {
+  calculateInternalCostBreakdown,
   formatDate,
   formatIQD,
+  numInputValue,
+  parseNumInput,
   SALE_UNIT_LABELS,
   sanitizeDocId,
   sanitizeImageUrl,
 } from '../../utils/ceramic';
+import { exportTablePdf } from '../../utils/pdfExport';
 import { SafeImage } from '../common/SafeImage';
 import { ProductBarcodeLabel } from '../common/CodeWidgets';
 
@@ -89,12 +93,14 @@ export function AdminCatalogTab({
   const [pAvail, setPAvail] = useState<ProductAvailability>('in_stock');
   const [pIsFeatured, setPIsFeatured] = useState(true);
   const [pIsPublished, setPIsPublished] = useState(true);
-  const [pMeterPrice, setPMeterPrice] = useState(25000);
-  const [pCartonPrice, setPCartonPrice] = useState(36000);
-  const [pCostCarton, setPCostCarton] = useState(24000);
-  const [pShipCarton, setPShipCarton] = useState(1500);
+  const [pMeterPrice, setPMeterPrice] = useState(0);
+  const [pCartonPrice, setPCartonPrice] = useState(0);
+  const [pPiecePrice, setPPiecePrice] = useState(0);
+  const [pCostCarton, setPCostCarton] = useState(0);
+  const [pShipCarton, setPShipCarton] = useState(0);
   const [pOpeningStock, setPOpeningStock] = useState(0);
   const [pOpeningWhId, setPOpeningWhId] = useState(warehouses[0]?.id || 'main_warehouse');
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   const inventoryByProduct = useMemo(() => {
     const map: Record<string, { cartons: number; sqm: number }> = {};
@@ -142,10 +148,11 @@ export function AdminCatalogTab({
     setPSaleUnits(['carton', 'sqm', 'piece']);
     setPIsFeatured(true);
     setPIsPublished(true);
-    setPMeterPrice(25000);
-    setPCartonPrice(36000);
-    setPCostCarton(24000);
-    setPShipCarton(1500);
+    setPMeterPrice(0);
+    setPCartonPrice(0);
+    setPPiecePrice(0);
+    setPCostCarton(0);
+    setPShipCarton(0);
     setPOpeningStock(0);
   };
 
@@ -181,11 +188,71 @@ export function AdminCatalogTab({
     setPAvail(p.availability);
     setPIsFeatured(Boolean(p.isFeatured));
     setPIsPublished(p.isPublished);
+    const cartonP = pr?.pricePerCarton ?? 0;
     setPMeterPrice(pr?.pricePerMeter ?? 0);
-    setPCartonPrice(pr?.pricePerCarton ?? 0);
+    setPCartonPrice(cartonP);
+    setPPiecePrice(pr?.pricePerPiece ?? (p.piecesPerCarton > 0 ? Math.round(cartonP / p.piecesPerCarton) : 0));
     setPCostCarton(ct?.purchaseCostPerCarton ?? 0);
     setPShipCarton(ct?.shippingCostPerCarton ?? 0);
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const internalCost = useMemo(
+    () => calculateInternalCostBreakdown(pCostCarton, pShipCarton, pSqm, pPieces),
+    [pCostCarton, pShipCarton, pSqm, pPieces]
+  );
+
+  const computedProfitCarton = pCartonPrice > 0 && internalCost.landedCostPerCarton > 0
+    ? Math.round(pCartonPrice - internalCost.landedCostPerCarton)
+    : 0;
+  const computedMarginPct = pCartonPrice > 0 && internalCost.landedCostPerCarton > 0
+    ? Math.round(((pCartonPrice - internalCost.landedCostPerCarton) / pCartonPrice) * 1000) / 10
+    : 0;
+
+  const handleExportCatalogPdf = async () => {
+    setExportingPdf(true);
+    try {
+      await exportTablePdf({
+        titleAr: 'كتالوج المنتجات والأسعار والتكاليف الداخلية',
+        titleEn: 'PRODUCT CATALOG & INTERNAL COSTING SHEET',
+        storeName: 'قصر السيراميك',
+        columns: [
+          { headerAr: 'المنتج', headerEn: 'Product', align: 'right' },
+          { headerAr: 'SKU', headerEn: 'Code', align: 'center' },
+          { headerAr: 'القياس / التغطية', headerEn: 'Size / m²', align: 'center' },
+          { headerAr: 'الرصيد', headerEn: 'Stock', align: 'center' },
+          { headerAr: 'سعر المتر', headerEn: 'Price / m²', align: 'center' },
+          { headerAr: 'سعر القطعة', headerEn: 'Price / PCS', align: 'center' },
+          { headerAr: 'سعر الكارتون', headerEn: 'Price / CTN', align: 'center' },
+          { headerAr: 'التكلفة الداخلية', headerEn: 'Cost / CTN', align: 'center' },
+        ],
+        rows: products.map((p) => {
+          const pr = pricingMap[p.id];
+          const ct = costsMap[p.id];
+          const inv = inventoryByProduct[p.id] || { cartons: 0, sqm: 0 };
+          const piecePrice = pr?.pricePerPiece || (pr && p.piecesPerCarton > 0 ? Math.round(pr.pricePerCarton / p.piecesPerCarton) : 0);
+          return [
+            `${p.name} (${p.origin})`,
+            p.sku,
+            `${p.dimensions} / ${p.sqmPerCarton}m²`,
+            `${inv.cartons} ك`,
+            pr ? formatIQD(pr.pricePerMeter) : '—',
+            piecePrice ? formatIQD(piecePrice) : '—',
+            pr ? formatIQD(pr.pricePerCarton) : '—',
+            ct ? formatIQD((ct.purchaseCostPerCarton || 0) + (ct.shippingCostPerCarton || 0)) : '—',
+          ];
+        }),
+        summaryCards: [
+          { labelAr: 'إجمالي المنتجات', labelEn: 'Total Products', value: String(products.length), accent: true },
+          { labelAr: 'الأقسام', labelEn: 'Categories', value: String(categories.length) },
+          { labelAr: 'إجمالي الكراتين', labelEn: 'Total Cartons', value: String(products.reduce((s, p) => s + (inventoryByProduct[p.id]?.cartons || 0), 0)) },
+        ],
+        filename: `Catalog-${new Date().toISOString().slice(0, 10)}.pdf`,
+        orientation: 'landscape',
+      });
+    } finally {
+      setExportingPdf(false);
+    }
   };
 
   const toggleSaleUnit = (unit: SaleUnit) => {
@@ -330,17 +397,19 @@ export function AdminCatalogTab({
         });
       }
 
-      // Write separated selling prices
+      // Write separated selling prices (meter + carton + single piece)
+      const resolvedCartonPrice = Math.max(0, Number(pCartonPrice) || Math.round((Number(pMeterPrice) || 0) * sqmVal));
+      const resolvedPiecePrice = Math.max(0, Number(pPiecePrice) || Math.round(resolvedCartonPrice / piecesVal));
       await setDoc(doc(db, 'productPricing', id), {
         productId: id,
         pricePerMeter: Math.max(0, Number(pMeterPrice) || 0),
-        pricePerCarton: Math.max(0, Number(pCartonPrice) || Math.round((Number(pMeterPrice) || 0) * sqmVal)),
-        pricePerPiece: Math.max(0, Math.round((Number(pCartonPrice) || 0) / piecesVal)),
+        pricePerCarton: resolvedCartonPrice,
+        pricePerPiece: resolvedPiecePrice,
         updatedBy: uid,
         updatedAt: serverTimestamp(),
       });
 
-      // Write separated internal costs
+      // Write separated internal costs (NEVER exposed on public storefront)
       await setDoc(doc(db, 'productCosts', id), {
         productId: id,
         purchaseCostPerMeter: Math.max(0, Math.round((Number(pCostCarton) || 0) / sqmVal)),
@@ -439,21 +508,34 @@ export function AdminCatalogTab({
 
   return (
     <div className="space-y-6">
-      <div className="flex gap-2">
-        <button
-          type="button"
-          onClick={() => setSub('products')}
-          className={`px-4 py-2 text-xs font-medium ${sub === 'products' ? 'bg-[#1E1D1B] text-white' : 'border border-[#D4D0C8] bg-white'}`}
-        >
-          المنتجات ({products.length})
-        </button>
-        <button
-          type="button"
-          onClick={() => setSub('categories')}
-          className={`px-4 py-2 text-xs font-medium ${sub === 'categories' ? 'bg-[#1E1D1B] text-white' : 'border border-[#D4D0C8] bg-white'}`}
-        >
-          الأقسام ({categories.length})
-        </button>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={() => setSub('products')}
+            className={`px-4 py-2 text-xs font-medium ${sub === 'products' ? 'bg-[#1E1D1B] text-white' : 'border border-[#D4D0C8] bg-white'}`}
+          >
+            المنتجات ({products.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setSub('categories')}
+            className={`px-4 py-2 text-xs font-medium ${sub === 'categories' ? 'bg-[#1E1D1B] text-white' : 'border border-[#D4D0C8] bg-white'}`}
+          >
+            الأقسام ({categories.length})
+          </button>
+        </div>
+        {sub === 'products' && products.length > 0 && (
+          <button
+            type="button"
+            disabled={exportingPdf}
+            onClick={() => void handleExportCatalogPdf()}
+            className="flex items-center gap-1.5 rounded-lg border border-[#1E1D1B] bg-white px-4 py-2 text-xs font-medium text-[#171717] transition hover:bg-[#1E1D1B] hover:text-white disabled:opacity-50"
+          >
+            <FileDown className="h-3.5 w-3.5" />
+            {exportingPdf ? 'جارٍ تصدير PDF...' : 'تصدير كتالوج المنتجات PDF'}
+          </button>
+        )}
       </div>
 
       {sub === 'categories' && (
@@ -480,7 +562,7 @@ export function AdminCatalogTab({
             )}
             <div>
               <label className="mb-1 block text-[11px] text-[#6B6760]">ترتيب العرض</label>
-              <input type="number" min={0} placeholder="الترتيب" value={catOrder} onChange={(e) => setCatOrder(Number(e.target.value))} className="w-full border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
+              <input type="number" min={0} placeholder="ترتيب العرض (مثال: 1)" value={numInputValue(catOrder)} onChange={(e) => setCatOrder(parseNumInput(e.target.value))} className="w-full border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
             </div>
             <button type="submit" className="w-full bg-[#1E1D1B] py-2.5 text-sm font-medium text-white">
               {editingCatId ? 'حفظ تعديلات القسم' : 'حفظ القسم'}
@@ -555,38 +637,148 @@ export function AdminCatalogTab({
               </select>
             </div>
 
-            <div className="grid grid-cols-2 gap-3 md:grid-cols-6">
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
               <div>
                 <label className="mb-1 block text-[11px] text-[#6B6760]">قطع/كارتون</label>
-                <input type="number" step="1" min="1" value={pPieces} onChange={(e) => setPPieces(Number(e.target.value))} className="w-full border border-[#D4D0C8] px-2.5 py-2 font-mono text-sm" />
+                <input
+                  type="number"
+                  step="1"
+                  min="1"
+                  placeholder="مثال: 2"
+                  value={numInputValue(pPieces)}
+                  onChange={(e) => {
+                    const val = parseNumInput(e.target.value);
+                    setPPieces(val);
+                    if (val > 0 && pCartonPrice > 0) setPPiecePrice(Math.round(pCartonPrice / val));
+                  }}
+                  className="w-full border border-[#D4D0C8] px-2.5 py-2 font-mono text-sm"
+                />
               </div>
               <div>
                 <label className="mb-1 block text-[11px] text-[#6B6760]">م²/كارتون</label>
-                <input type="number" step="0.01" min="0.01" value={pSqm} onChange={(e) => {
-                  const val = Number(e.target.value);
-                  setPSqm(val);
-                  setPCartonPrice(Math.round(pMeterPrice * val));
-                }} className="w-full border border-[#D4D0C8] px-2.5 py-2 font-mono text-sm" />
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  placeholder="مثال: 1.44"
+                  value={numInputValue(pSqm)}
+                  onChange={(e) => {
+                    const val = parseNumInput(e.target.value);
+                    setPSqm(val);
+                    if (val > 0 && pMeterPrice > 0) {
+                      const nextCarton = Math.round(pMeterPrice * val);
+                      setPCartonPrice(nextCarton);
+                      if (pPieces > 0) setPPiecePrice(Math.round(nextCarton / pPieces));
+                    }
+                  }}
+                  className="w-full border border-[#D4D0C8] px-2.5 py-2 font-mono text-sm"
+                />
               </div>
               <div>
-                <label className="mb-1 block text-[11px] text-[#6B6760]">سعر المتر IQD</label>
-                <input type="number" min="0" value={pMeterPrice} onChange={(e) => {
-                  const val = Number(e.target.value);
-                  setPMeterPrice(val);
-                  setPCartonPrice(Math.round(val * pSqm));
-                }} className="w-full border border-[#D4D0C8] px-2.5 py-2 font-mono text-sm" />
+                <label className="mb-1 block text-[11px] font-medium text-[#171717]">سعر بيع المتر (IQD)</label>
+                <input
+                  type="number"
+                  min="0"
+                  placeholder="مثال: 25000"
+                  value={numInputValue(pMeterPrice)}
+                  onChange={(e) => {
+                    const val = parseNumInput(e.target.value);
+                    setPMeterPrice(val);
+                    const nextCarton = pSqm > 0 ? Math.round(val * pSqm) : 0;
+                    setPCartonPrice(nextCarton);
+                    setPPiecePrice(pPieces > 0 ? Math.round(nextCarton / pPieces) : 0);
+                  }}
+                  className="w-full border border-[#D4D0C8] px-2.5 py-2 font-mono text-sm"
+                />
               </div>
               <div>
-                <label className="mb-1 block text-[11px] text-[#6B6760]">سعر الكارتون IQD</label>
-                <input type="number" min="0" value={pCartonPrice} onChange={(e) => setPCartonPrice(Number(e.target.value))} className="w-full border border-[#D4D0C8] px-2.5 py-2 font-mono text-sm" />
+                <label className="mb-1 block text-[11px] font-medium text-[#171717]">سعر بيع الكارتون</label>
+                <input
+                  type="number"
+                  min="0"
+                  placeholder="تلقائي أو يدوي"
+                  value={numInputValue(pCartonPrice)}
+                  onChange={(e) => {
+                    const val = parseNumInput(e.target.value);
+                    setPCartonPrice(val);
+                    if (pSqm > 0) setPMeterPrice(Math.round(val / pSqm));
+                    if (pPieces > 0) setPPiecePrice(Math.round(val / pPieces));
+                  }}
+                  className="w-full border border-[#D4D0C8] px-2.5 py-2 font-mono text-sm"
+                />
               </div>
               <div>
-                <label className="mb-1 block text-[11px] text-[#6B6760]">تكلفة الشراء/كارتون</label>
-                <input type="number" min="0" value={pCostCarton} onChange={(e) => setPCostCarton(Number(e.target.value))} className="w-full border border-[#D4D0C8] px-2.5 py-2 font-mono text-sm" />
+                <label className="mb-1 block text-[11px] font-medium text-[#171717]">سعر بيع القطعة الواحدة</label>
+                <input
+                  type="number"
+                  min="0"
+                  placeholder="يحسب تلقائياً"
+                  value={numInputValue(pPiecePrice)}
+                  onChange={(e) => {
+                    const val = parseNumInput(e.target.value);
+                    setPPiecePrice(val);
+                    if (pPieces > 0) {
+                      const nextCarton = Math.round(val * pPieces);
+                      setPCartonPrice(nextCarton);
+                      if (pSqm > 0) setPMeterPrice(Math.round(nextCarton / pSqm));
+                    }
+                  }}
+                  className="w-full border border-[#D4D0C8] px-2.5 py-2 font-mono text-sm"
+                />
               </div>
-              <div>
-                <label className="mb-1 block text-[11px] text-[#6B6760]">تكلفة النقل/كارتون</label>
-                <input type="number" min="0" value={pShipCarton} onChange={(e) => setPShipCarton(Number(e.target.value))} className="w-full border border-[#D4D0C8] px-2.5 py-2 font-mono text-sm" />
+            </div>
+
+            {/* Internal Purchase Cost Calculator (Strictly Private — Never Shown on Storefront) */}
+            <div className="space-y-3 rounded-lg border border-[#D4D0C8] bg-[#FAF9F6] p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-[#171717]">
+                  حاسبة تكلفة الشراء الداخلية (سرية للإدارة فقط — لا تظهر في الواجهة الأمامية)
+                </p>
+                {pCartonPrice > 0 && internalCost.landedCostPerCarton > 0 && (
+                  <span
+                    className={`rounded px-2.5 py-0.5 font-mono text-[11px] font-semibold ${
+                      computedProfitCarton >= 0 ? 'bg-emerald-50 text-emerald-800' : 'bg-red-50 text-red-700'
+                    }`}
+                  >
+                    الربح المتوقع / كارتون: {formatIQD(computedProfitCarton)} ({computedMarginPct}%)
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                <div>
+                  <label className="mb-1 block text-[11px] text-[#6B6760]">شراء الكارتون (IQD)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    placeholder="سعر الشراء"
+                    value={numInputValue(pCostCarton)}
+                    onChange={(e) => setPCostCarton(parseNumInput(e.target.value))}
+                    className="w-full border border-[#D4D0C8] bg-white px-2.5 py-2 font-mono text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-[#6B6760]">نقل وشحن/كارتون</label>
+                  <input
+                    type="number"
+                    min="0"
+                    placeholder="تكلفة النقل"
+                    value={numInputValue(pShipCarton)}
+                    onChange={(e) => setPShipCarton(parseNumInput(e.target.value))}
+                    className="w-full border border-[#D4D0C8] bg-white px-2.5 py-2 font-mono text-sm"
+                  />
+                </div>
+                <div className="border border-[#E2DFD9] bg-white px-3 py-2 text-[11px]">
+                  <span className="block text-[#6B6760]">التكلفة الصافية / كارتون</span>
+                  <span className="font-mono text-xs font-bold tabular-nums">{formatIQD(internalCost.landedCostPerCarton)}</span>
+                </div>
+                <div className="border border-[#E2DFD9] bg-white px-3 py-2 text-[11px]">
+                  <span className="block text-[#6B6760]">التكلفة الصافية / م²</span>
+                  <span className="font-mono text-xs font-bold tabular-nums">{formatIQD(internalCost.landedCostPerMeter)}</span>
+                </div>
+                <div className="border border-[#E2DFD9] bg-white px-3 py-2 text-[11px]">
+                  <span className="block text-[#6B6760]">التكلفة الصافية / قطعة</span>
+                  <span className="font-mono text-xs font-bold tabular-nums">{formatIQD(internalCost.landedCostPerPiece)}</span>
+                </div>
               </div>
             </div>
 
@@ -668,9 +860,9 @@ export function AdminCatalogTab({
                   <input
                     type="number"
                     min={0}
-                    value={pOpeningStock}
-                    onChange={(e) => setPOpeningStock(Math.max(0, Number(e.target.value) || 0))}
-                    placeholder="0"
+                    value={numInputValue(pOpeningStock)}
+                    onChange={(e) => setPOpeningStock(Math.max(0, parseNumInput(e.target.value)))}
+                    placeholder="اتركه فارغاً أو أدخل الكمية"
                     className="w-full border border-[#D4D0C8] bg-white px-3 py-2 font-mono text-sm"
                   />
                 </div>
@@ -722,8 +914,8 @@ export function AdminCatalogTab({
                   <th className="p-3">SKU / الباركود</th>
                   <th className="p-3">القياس / الكارتون</th>
                   <th className="p-3">الرصيد المخزني</th>
-                  <th className="p-3">المبيع (م² / كارتون)</th>
-                  <th className="p-3">التكلفة</th>
+                  <th className="p-3">المبيع (م² / قطعة / كارتون)</th>
+                  <th className="p-3">التكلفة الداخلية</th>
                   <th className="p-3">تاريخ الإضافة</th>
                   <th className="p-3">الحالة</th>
                   <th className="p-3">إجراءات</th>
@@ -734,6 +926,8 @@ export function AdminCatalogTab({
                   const pr = pricingMap[p.id];
                   const ct = costsMap[p.id];
                   const inv = inventoryByProduct[p.id] || { cartons: 0, sqm: 0 };
+                  const pieceSell = pr?.pricePerPiece || (pr && p.piecesPerCarton > 0 ? Math.round(pr.pricePerCarton / p.piecesPerCarton) : 0);
+                  const landedCartonCost = ct ? (ct.purchaseCostPerCarton || 0) + (ct.shippingCostPerCarton || 0) : 0;
                   return (
                     <React.Fragment key={p.id}>
                     <tr>
@@ -759,7 +953,7 @@ export function AdminCatalogTab({
                           onClick={() => {
                             setQuickStockProductId(quickStockProductId === p.id ? null : p.id);
                             setQuickStockWhId(warehouses[0]?.id || 'main_warehouse');
-                            setQuickStockCartons(20);
+                            setQuickStockCartons(0);
                           }}
                           className="mt-1 border border-[#1E1D1B] px-2 py-0.5 font-sans text-[10px] font-medium hover:bg-[#1E1D1B] hover:text-white"
                         >
@@ -768,10 +962,14 @@ export function AdminCatalogTab({
                       </td>
                       <td className="p-3 font-mono tabular-nums">
                         <div>{pr ? formatIQD(pr.pricePerMeter) : '—'} / م²</div>
+                        <div className="text-[#3D483F]">{pieceSell ? formatIQD(pieceSell) : '—'} / قطعة</div>
                         <div className="text-[#6B6760]">{pr ? formatIQD(pr.pricePerCarton) : '—'} / ك</div>
                       </td>
                       <td className="p-3 font-mono tabular-nums text-[#6B6760]">
-                        {ct ? formatIQD(ct.purchaseCostPerCarton) : '—'}
+                        <div>{ct ? formatIQD(landedCartonCost) : '—'} / ك</div>
+                        {ct && p.piecesPerCarton > 0 && (
+                          <div className="text-[10px]">{formatIQD(Math.round(landedCartonCost / p.piecesPerCarton))} / ق</div>
+                        )}
                       </td>
                       <td className="p-3 font-mono text-[11px] whitespace-nowrap text-[#6B6760]">
                         {formatDate(p.createdAt)}
@@ -815,8 +1013,9 @@ export function AdminCatalogTab({
                             <input
                               type="number"
                               min={1}
-                              value={quickStockCartons}
-                              onChange={(e) => setQuickStockCartons(Math.max(1, Number(e.target.value) || 1))}
+                              placeholder="الكمية"
+                              value={numInputValue(quickStockCartons)}
+                              onChange={(e) => setQuickStockCartons(Math.max(0, parseNumInput(e.target.value)))}
                               className="w-24 border border-[#D4D0C8] bg-white px-2.5 py-1.5 font-mono"
                             />
                             <span className="text-[#6B6760]">كارتون</span>

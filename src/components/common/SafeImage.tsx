@@ -45,6 +45,7 @@ export function SafeImage({ src, alt, className = '', fallbackLabel }: SafeImage
       onError={() => setFailed(true)}
       className={className}
       loading="lazy"
+      decoding="async"
     />
   );
 }

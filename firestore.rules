@@ -124,7 +124,7 @@ service cloud.firestore {
 
     function isValidBranch(data) {
       return data.keys().hasAll(['slug', 'name', 'ownerName', 'isActive', 'hideAllPrices', 'createdBy', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['slug', 'name', 'ownerName', 'phone', 'city', 'address', 'mapUrl', 'isActive', 'hideAllPrices', 'allowBranchPriceToggle', 'assignedProductIds', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['slug', 'name', 'ownerName', 'phone', 'city', 'address', 'mapUrl', 'displayLabel', 'storefrontTitle', 'storefrontSubtitle', 'heroImageUrl', 'workingHours', 'instagramUrl', 'facebookUrl', 'customLinks', 'deliveryPolicy', 'exchangePolicy', 'returnPolicy', 'isActive', 'hideAllPrices', 'allowBranchPriceToggle', 'assignedProductIds', 'createdBy', 'createdAt', 'updatedAt']) &&
         isValidId(data.slug) && data.slug.size() <= 64 &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 140 &&
         data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 120 &&
@@ -132,6 +132,17 @@ service cloud.firestore {
         (!('city' in data) || (data.city is string && data.city.size() <= 80)) &&
         (!('address' in data) || (data.address is string && data.address.size() <= 260)) &&
         (!('mapUrl' in data) || isHttpUrl(data.mapUrl)) &&
+        (!('displayLabel' in data) || (data.displayLabel is string && data.displayLabel.size() <= 80)) &&
+        (!('storefrontTitle' in data) || (data.storefrontTitle is string && data.storefrontTitle.size() <= 160)) &&
+        (!('storefrontSubtitle' in data) || (data.storefrontSubtitle is string && data.storefrontSubtitle.size() <= 400)) &&
+        (!('heroImageUrl' in data) || isHttpUrl(data.heroImageUrl)) &&
+        (!('workingHours' in data) || (data.workingHours is string && data.workingHours.size() <= 160)) &&
+        (!('instagramUrl' in data) || isHttpUrl(data.instagramUrl)) &&
+        (!('facebookUrl' in data) || isHttpUrl(data.facebookUrl)) &&
+        (!('customLinks' in data) || (data.customLinks is list && data.customLinks.size() <= 8 && (data.customLinks.size() == 0 || (data.customLinks[0] is map && data.customLinks[0].label is string && data.customLinks[0].url is string)))) &&
+        (!('deliveryPolicy' in data) || (data.deliveryPolicy is string && data.deliveryPolicy.size() <= 1000)) &&
+        (!('exchangePolicy' in data) || (data.exchangePolicy is string && data.exchangePolicy.size() <= 1000)) &&
+        (!('returnPolicy' in data) || (data.returnPolicy is string && data.returnPolicy.size() <= 1000)) &&
         data.isActive is bool &&
         data.hideAllPrices is bool &&
         (!('allowBranchPriceToggle' in data) || data.allowBranchPriceToggle is bool) &&
@@ -570,10 +581,10 @@ service cloud.firestore {
       allow list: if isAdminOrOwner() || (isBranchUser() && existing().slug == myBranchId()) || existing().isActive == true;
       allow create: if isValidId(branchId) && hasAdminPerm('canManageBranches') && isValidBranch(incoming()) && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isValidId(branchId) && isValidBranch(incoming()) && incoming().createdAt == existing().createdAt && incoming().createdBy == existing().createdBy && incoming().updatedAt == request.time && (
-        (hasAdminPerm('canManageBranches') && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'ownerName', 'phone', 'city', 'address', 'mapUrl', 'isActive', 'hideAllPrices', 'allowBranchPriceToggle', 'assignedProductIds', 'updatedAt'])) ||
+        (hasAdminPerm('canManageBranches') && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'ownerName', 'phone', 'city', 'address', 'mapUrl', 'displayLabel', 'storefrontTitle', 'storefrontSubtitle', 'heroImageUrl', 'workingHours', 'instagramUrl', 'facebookUrl', 'customLinks', 'deliveryPolicy', 'exchangePolicy', 'returnPolicy', 'isActive', 'hideAllPrices', 'allowBranchPriceToggle', 'assignedProductIds', 'updatedAt'])) ||
         (isBranchUser() && myBranchId() == branchId && existing().allowBranchPriceToggle == true && incoming().diff(existing()).affectedKeys().hasOnly(['hideAllPrices', 'updatedAt']))
       );
-      allow delete: if isValidId(branchId) && isRootOwner();
+      allow delete: if isValidId(branchId) && (isRootOwner() || hasAdminPerm('canManageBranches'));
     }
 
     // ---------------------------------------------------------
@@ -822,13 +833,13 @@ service cloud.firestore {
     match /systemSettings/{settingId} {
       allow get: if isValidId(settingId) && settingId == 'global';
       allow list: if false;
-      allow create: if isValidId(settingId) && settingId == 'global' && isAdminOrOwner() && isValidSystemSettings(incoming()) && incoming().updatedAt == request.time;
+      allow create: if isValidId(settingId) && settingId == 'global' && isRootOwner() && isValidSystemSettings(incoming()) && incoming().updatedAt == request.time;
       allow update: if isValidId(settingId) && settingId == 'global' && isAdminOrOwner() && isValidSystemSettings(incoming()) && incoming().updatedAt == request.time &&
         (
           isRootOwner() ||
           (
-            incoming().diff(existing()).affectedKeys().hasOnly(['storeName', 'storeTagline', 'description', 'logoUrl', 'accentColor', 'heroTitle', 'heroSubtitle', 'heroImageUrl', 'heroCtaText', 'whatsappNumber', 'phone', 'address', 'workingHours', 'mapUrl', 'instagramUrl', 'facebookUrl', 'currency', 'deliveryFee', 'freeDeliveryThreshold', 'taxPercent', 'invoiceFooterNote', 'lowStockThreshold', 'allowWhatsAppWhenPricesShown', 'deliveryPolicy', 'returnPolicy', 'exchangePolicy', 'showMainStorePrices', 'showProducts', 'adsEnabled', 'ordersEnabled', 'updatedAt']) &&
-            (incoming().showMainStorePrices == existing().showMainStorePrices || hasAdminPerm('canTogglePrices'))
+            isMainAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['deliveryFee', 'lowStockThreshold', 'invoiceFooterNote', 'description', 'deliveryPolicy', 'returnPolicy', 'exchangePolicy', 'updatedAt'])
           )
         );
       allow delete: if false;

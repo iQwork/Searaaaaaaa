@@ -1,8 +1,9 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import JsBarcode from 'jsbarcode';
 import { QRCodeSVG } from 'qrcode.react';
-import { Download, ExternalLink, Printer } from 'lucide-react';
+import { Download, ExternalLink, FileDown, Printer } from 'lucide-react';
 import { buildAppUrl } from '../../utils/ceramic';
+import { exportElementToPdf } from '../../utils/pdfExport';
 
 export function BranchQrCard({
   branchName,
@@ -13,7 +14,9 @@ export function BranchQrCard({
   url: string;
   size?: number;
 }) {
+  const cardRef = useRef<HTMLDivElement>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
+  const [pdfBusy, setPdfBusy] = useState(false);
 
   const handleDownloadSvg = () => {
     const svg = wrapperRef.current?.querySelector('svg');
@@ -28,8 +31,18 @@ export function BranchQrCard({
     URL.revokeObjectURL(link.href);
   };
 
+  const handleExportPdf = async () => {
+    if (!cardRef.current) return;
+    setPdfBusy(true);
+    try {
+      await exportElementToPdf(cardRef.current, `QR-${branchName.replace(/\s+/g, '-')}.pdf`);
+    } finally {
+      setPdfBusy(false);
+    }
+  };
+
   return (
-    <div className="flex flex-col items-center rounded-xl border border-[#E2DFD9] bg-white p-5 shadow-sm">
+    <div ref={cardRef} className="flex flex-col items-center rounded-xl border border-[#E2DFD9] bg-white p-5 shadow-sm">
       <div ref={wrapperRef} className="rounded-lg bg-white p-2">
         <QRCodeSVG value={url} size={size} level="H" includeMargin />
       </div>
@@ -37,14 +50,23 @@ export function BranchQrCard({
       <p className="mt-1 max-w-[260px] truncate font-mono text-[11px] text-[#6B6760]" dir="ltr">
         {url}
       </p>
-      <div className="no-print mt-4 flex items-center gap-2">
+      <div className="no-print mt-4 flex flex-wrap items-center justify-center gap-2">
         <button
           type="button"
           onClick={handleDownloadSvg}
           className="flex items-center gap-1.5 rounded-lg border border-[#D4D0C8] px-3 py-1.5 text-xs font-medium text-[#171717] transition hover:bg-[#F7F6F3]"
         >
           <Download className="h-3.5 w-3.5" />
-          تنزيل QR
+          SVG
+        </button>
+        <button
+          type="button"
+          disabled={pdfBusy}
+          onClick={() => void handleExportPdf()}
+          className="flex items-center gap-1.5 rounded-lg border border-[#1E1D1B] px-3 py-1.5 text-xs font-medium text-[#171717] transition hover:bg-[#F7F6F3] disabled:opacity-50"
+        >
+          <FileDown className="h-3.5 w-3.5" />
+          {pdfBusy ? 'جارٍ التصدير...' : 'PDF'}
         </button>
         <button
           type="button"
@@ -76,8 +98,10 @@ export function ProductBarcodeLabel({
   branchSlug?: string | null;
   showPrint?: boolean;
 }) {
+  const cardRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const qrWrapperRef = useRef<HTMLDivElement>(null);
+  const [pdfBusy, setPdfBusy] = useState(false);
 
   const externalProductUrl = productId
     ? buildAppUrl(`/p/${encodeURIComponent(productId)}${branchSlug ? `?branch=${encodeURIComponent(branchSlug)}` : ''}`)
@@ -113,8 +137,18 @@ export function ProductBarcodeLabel({
     URL.revokeObjectURL(link.href);
   };
 
+  const handleExportPdf = async () => {
+    if (!cardRef.current) return;
+    setPdfBusy(true);
+    try {
+      await exportElementToPdf(cardRef.current, `Label-${sku || code}.pdf`);
+    } finally {
+      setPdfBusy(false);
+    }
+  };
+
   return (
-    <div className="inline-flex flex-col items-center rounded-xl border border-[#E2DFD9] bg-white px-5 py-4 shadow-sm">
+    <div ref={cardRef} className="inline-flex flex-col items-center rounded-xl border border-[#E2DFD9] bg-white px-5 py-4 shadow-sm">
       <p className="text-sm font-semibold text-[#171717]">{productName}</p>
       <p className="mt-0.5 text-[11px] text-[#6B6760]">
         {dimensions} · {sku}
@@ -146,11 +180,20 @@ export function ProductBarcodeLabel({
         <div className="no-print mt-3 flex flex-wrap items-center justify-center gap-2">
           <button
             type="button"
+            disabled={pdfBusy}
+            onClick={() => void handleExportPdf()}
+            className="flex items-center gap-1.5 rounded-lg bg-[#1E1D1B] px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-[#35332E] disabled:opacity-50"
+          >
+            <FileDown className="h-3.5 w-3.5" />
+            {pdfBusy ? 'جارٍ التصدير...' : 'تصدير PDF'}
+          </button>
+          <button
+            type="button"
             onClick={() => window.print()}
-            className="flex items-center gap-1.5 rounded-lg bg-[#1E1D1B] px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-[#35332E]"
+            className="flex items-center gap-1.5 rounded-lg border border-[#D4D0C8] px-3 py-1.5 text-xs font-medium text-[#171717] transition hover:bg-[#F7F6F3]"
           >
             <Printer className="h-3.5 w-3.5" />
-            طباعة الملصق
+            طباعة
           </button>
           {externalProductUrl && (
             <>
@@ -160,7 +203,7 @@ export function ProductBarcodeLabel({
                 className="flex items-center gap-1.5 rounded-lg border border-[#D4D0C8] px-3 py-1.5 text-xs font-medium text-[#171717] transition hover:bg-[#F7F6F3]"
               >
                 <Download className="h-3.5 w-3.5" />
-                تنزيل QR
+                QR SVG
               </button>
               <a
                 href={externalProductUrl}

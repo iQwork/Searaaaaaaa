@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { Printer } from 'lucide-react';
+import { FileDown, Printer } from 'lucide-react';
 import { auth, db, writeAuditLog } from '../../firebase';
 import { adjustInventoryWithLedger, settleInvoicePayment } from '../../services/firestoreService';
 import type {
@@ -23,7 +23,10 @@ import {
   formatDate,
   formatDateTime,
   formatIQD,
+  numInputValue,
+  parseNumInput,
 } from '../../utils/ceramic';
+import { exportInvoicePdf, exportTablePdf } from '../../utils/pdfExport';
 import { SafeImage } from '../common/SafeImage';
 
 interface Props {
@@ -76,10 +79,11 @@ export function AdminAccountingTab({
   const [purSupId, setPurSupId] = useState('');
   const [purProdId, setPurProdId] = useState('');
   const [purWhId, setPurWhId] = useState(warehouses[0]?.id || 'main_warehouse');
-  const [purCartons, setPurCartons] = useState(50);
-  const [purUnitCost, setPurUnitCost] = useState(24000);
-  const [purTransport, setPurTransport] = useState(150000);
+  const [purCartons, setPurCartons] = useState(0);
+  const [purUnitCost, setPurUnitCost] = useState(0);
+  const [purTransport, setPurTransport] = useState(0);
   const [purPaid, setPurPaid] = useState(0);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   // Expense form
   const [expCat, setExpCat] = useState<ExpenseCategory>('rent');
@@ -271,6 +275,10 @@ export function AdminAccountingTab({
       onNotify('يرجى اختيار مورد ومنتج.');
       return;
     }
+    if (purCartons <= 0) {
+      onNotify('يرجى إدخال عدد الكارتونات أكبر من صفر.');
+      return;
+    }
     const totalCost = purCartons * purUnitCost + purTransport;
     const remaining = Math.max(0, totalCost - purPaid);
     const purId = `pur_${Date.now()}`;
@@ -440,27 +448,70 @@ export function AdminAccountingTab({
           </div>
 
           <div className="overflow-x-auto border border-[#E2DFD9] bg-white">
-            <div className="flex items-center justify-between border-b border-[#E2DFD9] px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2DFD9] px-4 py-3">
               <span className="text-sm font-semibold">سجل الحركات المالية ({sortedTransactions.length})</span>
-              <button
-                type="button"
-                onClick={() =>
-                  exportToCsv(
-                    'financial-transactions.csv',
-                    ['التاريخ', 'النوع', 'الوصف', 'الاتجاه', 'المبلغ'],
-                    sortedTransactions.map((t) => [
-                      formatDateTime(t.createdAt),
-                      t.type,
-                      t.description,
-                      t.direction === 'in' ? 'داخل' : 'خارج',
-                      t.amount,
-                    ])
-                  )
-                }
-                className="border border-[#D4D0C8] px-3 py-1 text-xs"
-              >
-                تصدير CSV
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={exportingPdf}
+                  onClick={async () => {
+                    setExportingPdf(true);
+                    try {
+                      await exportTablePdf({
+                        titleAr: 'سجل الحركات المالية والأرباح',
+                        titleEn: 'Financial Ledger & P&L Report',
+                        storeName: settings.storeName,
+                        columns: [
+                          { headerAr: 'التاريخ', headerEn: 'Date', align: 'center' },
+                          { headerAr: 'النوع', headerEn: 'Type', align: 'center' },
+                          { headerAr: 'الوصف', headerEn: 'Description', align: 'right' },
+                          { headerAr: 'الاتجاه', headerEn: 'Dir', align: 'center' },
+                          { headerAr: 'المبلغ', headerEn: 'Amount', align: 'left' },
+                        ],
+                        rows: sortedTransactions.map((t) => [
+                          formatDateTime(t.createdAt),
+                          t.type,
+                          t.description,
+                          t.direction === 'in' ? 'داخل / IN' : 'خارج / OUT',
+                          formatCurrencyAmount(t.amount, settings.currency),
+                        ]),
+                        summaryCards: [
+                          { labelAr: 'إجمالي الإيرادات', labelEn: 'Revenue', value: formatCurrencyAmount(pnl.revenue, settings.currency) },
+                          { labelAr: 'صافي الربح', labelEn: 'Net Profit', value: formatCurrencyAmount(pnl.netProfit, settings.currency), accent: true },
+                          { labelAr: 'رصيد الصندوق', labelEn: 'Cash Balance', value: formatCurrencyAmount(pnl.cashBalance, settings.currency) },
+                        ],
+                        filename: 'financial-transactions.pdf',
+                        orientation: 'landscape',
+                      });
+                    } finally {
+                      setExportingPdf(false);
+                    }
+                  }}
+                  className="flex items-center gap-1 border border-[#1E1D1B] bg-[#1E1D1B] px-3 py-1 text-xs text-white disabled:opacity-50"
+                >
+                  <FileDown className="h-3.5 w-3.5" />
+                  {exportingPdf ? 'جارٍ التصدير...' : 'تصدير PDF'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    exportToCsv(
+                      'financial-transactions.csv',
+                      ['التاريخ', 'النوع', 'الوصف', 'الاتجاه', 'المبلغ'],
+                      sortedTransactions.map((t) => [
+                        formatDateTime(t.createdAt),
+                        t.type,
+                        t.description,
+                        t.direction === 'in' ? 'داخل' : 'خارج',
+                        t.amount,
+                      ])
+                    )
+                  }
+                  className="border border-[#D4D0C8] px-3 py-1 text-xs"
+                >
+                  تصدير CSV
+                </button>
+              </div>
             </div>
             <table className="w-full text-right text-xs">
               <thead className="border-b border-[#E2DFD9] bg-[#FAF9F6] text-[#6B6760]">
@@ -510,7 +561,43 @@ export function AdminAccountingTab({
 
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
             <div className="overflow-x-auto border border-[#E2DFD9] bg-white">
-              <div className="border-b border-[#E2DFD9] px-4 py-3 text-sm font-semibold">المنتجات الأكثر مبيعاً</div>
+              <div className="flex items-center justify-between border-b border-[#E2DFD9] px-4 py-3">
+                <span className="text-sm font-semibold">المنتجات الأكثر مبيعاً</span>
+                <button
+                  type="button"
+                  disabled={exportingPdf}
+                  onClick={async () => {
+                    setExportingPdf(true);
+                    try {
+                      await exportTablePdf({
+                        titleAr: 'تقرير المنتجات الأكثر مبيعاً',
+                        titleEn: 'Best Selling Products Report',
+                        storeName: settings.storeName,
+                        columns: [
+                          { headerAr: 'المنتج', headerEn: 'Product', align: 'right' },
+                          { headerAr: 'SKU', headerEn: 'SKU', align: 'center' },
+                          { headerAr: 'الكارتونات', headerEn: 'Cartons', align: 'center' },
+                          { headerAr: 'الأمتار', headerEn: 'm²', align: 'center' },
+                          { headerAr: 'الإيراد', headerEn: 'Revenue', align: 'left' },
+                        ],
+                        rows: productPerformance.best.map((p) => [
+                          p.name,
+                          p.sku,
+                          p.cartons,
+                          p.sqm.toFixed(2),
+                          formatCurrencyAmount(p.revenue, settings.currency),
+                        ]),
+                        filename: 'best-selling-products.pdf',
+                      });
+                    } finally {
+                      setExportingPdf(false);
+                    }
+                  }}
+                  className="flex items-center gap-1 border border-[#1E1D1B] px-2.5 py-1 text-[11px] font-medium hover:bg-[#1E1D1B] hover:text-white disabled:opacity-50"
+                >
+                  <FileDown className="h-3 w-3" /> PDF
+                </button>
+              </div>
               <table className="w-full text-right text-xs">
                 <thead className="border-b border-[#E2DFD9] bg-[#FAF9F6] text-[#6B6760]">
                   <tr>
@@ -537,7 +624,43 @@ export function AdminAccountingTab({
             </div>
 
             <div className="overflow-x-auto border border-[#E2DFD9] bg-white">
-              <div className="border-b border-[#E2DFD9] px-4 py-3 text-sm font-semibold">المنتجات الأقل مبيعاً</div>
+              <div className="flex items-center justify-between border-b border-[#E2DFD9] px-4 py-3">
+                <span className="text-sm font-semibold">المنتجات الأقل مبيعاً</span>
+                <button
+                  type="button"
+                  disabled={exportingPdf}
+                  onClick={async () => {
+                    setExportingPdf(true);
+                    try {
+                      await exportTablePdf({
+                        titleAr: 'تقرير المنتجات الأقل مبيعاً',
+                        titleEn: 'Least Selling Products Report',
+                        storeName: settings.storeName,
+                        columns: [
+                          { headerAr: 'المنتج', headerEn: 'Product', align: 'right' },
+                          { headerAr: 'SKU', headerEn: 'SKU', align: 'center' },
+                          { headerAr: 'الكارتونات', headerEn: 'Cartons', align: 'center' },
+                          { headerAr: 'الأمتار', headerEn: 'm²', align: 'center' },
+                          { headerAr: 'الإيراد', headerEn: 'Revenue', align: 'left' },
+                        ],
+                        rows: productPerformance.least.map((p) => [
+                          p.name,
+                          p.sku,
+                          p.cartons,
+                          p.sqm.toFixed(2),
+                          formatCurrencyAmount(p.revenue, settings.currency),
+                        ]),
+                        filename: 'least-selling-products.pdf',
+                      });
+                    } finally {
+                      setExportingPdf(false);
+                    }
+                  }}
+                  className="flex items-center gap-1 border border-[#1E1D1B] px-2.5 py-1 text-[11px] font-medium hover:bg-[#1E1D1B] hover:text-white disabled:opacity-50"
+                >
+                  <FileDown className="h-3 w-3" /> PDF
+                </button>
+              </div>
               <table className="w-full text-right text-xs">
                 <thead className="border-b border-[#E2DFD9] bg-[#FAF9F6] text-[#6B6760]">
                   <tr>
@@ -619,14 +742,6 @@ export function AdminAccountingTab({
                 <div className="w-72 space-y-1.5 text-xs">
                   <div className="flex justify-between"><span>المجموع:</span><span className="font-mono">{formatCurrencyAmount(previewInvoice.subtotal, settings.currency)}</span></div>
                   <div className="flex justify-between"><span>الخصم:</span><span className="font-mono">{formatCurrencyAmount(previewInvoice.discount, settings.currency)}</span></div>
-                  {Number(settings.taxPercent || 0) > 0 && (
-                    <div className="flex justify-between text-[#6B6760]">
-                      <span>ضريبة مرجعية ({settings.taxPercent}%):</span>
-                      <span className="font-mono">
-                        {formatCurrencyAmount((previewInvoice.finalTotal * Number(settings.taxPercent || 0)) / 100, settings.currency)}
-                      </span>
-                    </div>
-                  )}
                   <div className="flex justify-between border-t border-[#E2DFD9] pt-1.5 text-sm font-bold"><span>الإجمالي النهائي:</span><span className="font-mono">{formatCurrencyAmount(previewInvoice.finalTotal, settings.currency)}</span></div>
                   <div className="flex justify-between"><span>المدفوع:</span><span className="font-mono">{formatCurrencyAmount(previewInvoice.paidAmount, settings.currency)}</span></div>
                   <div className="flex justify-between text-red-700"><span>المتبقي:</span><span className="font-mono">{formatCurrencyAmount(previewInvoice.remainingAmount, settings.currency)}</span></div>
@@ -637,9 +752,24 @@ export function AdminAccountingTab({
                   {settings.invoiceFooterNote}
                 </p>
               )}
-              <div className="no-print mt-6 flex gap-2">
-                <button type="button" onClick={() => window.print()} className="flex items-center gap-1.5 bg-[#1E1D1B] px-5 py-2 text-xs text-white">
-                  <Printer className="h-3.5 w-3.5" /> طباعة الفاتورة
+              <div className="no-print mt-6 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={exportingPdf}
+                  onClick={async () => {
+                    setExportingPdf(true);
+                    try {
+                      await exportInvoicePdf(previewInvoice, settings, undefined, products);
+                    } finally {
+                      setExportingPdf(false);
+                    }
+                  }}
+                  className="flex items-center gap-1.5 bg-[#1E1D1B] px-5 py-2 text-xs text-white disabled:opacity-50"
+                >
+                  <FileDown className="h-3.5 w-3.5" /> {exportingPdf ? 'جارٍ التجهيز...' : 'تصدير PDF (على جهازك)'}
+                </button>
+                <button type="button" onClick={() => window.print()} className="flex items-center gap-1.5 border border-[#1E1D1B] px-4 py-2 text-xs">
+                  <Printer className="h-3.5 w-3.5" /> طباعة مباشرة
                 </button>
                 <button type="button" onClick={() => setPreviewInvoice(null)} className="border border-[#D4D0C8] px-4 py-2 text-xs">إغلاق</button>
               </div>
@@ -674,6 +804,21 @@ export function AdminAccountingTab({
                           <button type="button" onClick={() => setPreviewInvoice(inv)} className="border border-[#D4D0C8] px-3 py-1 hover:bg-[#FAF9F6]">
                             عرض وطباعة
                           </button>
+                          <button
+                            type="button"
+                            disabled={exportingPdf}
+                            onClick={async () => {
+                              setExportingPdf(true);
+                              try {
+                                await exportInvoicePdf(inv, settings, undefined, products);
+                              } finally {
+                                setExportingPdf(false);
+                              }
+                            }}
+                            className="flex items-center gap-1 border border-[#1E1D1B] px-2.5 py-1 hover:bg-[#1E1D1B] hover:text-white disabled:opacity-50"
+                          >
+                            <FileDown className="h-3 w-3" /> PDF
+                          </button>
                           {inv.remainingAmount > 0 && (
                             <button
                               type="button"
@@ -698,8 +843,9 @@ export function AdminAccountingTab({
                               type="number"
                               min={1}
                               max={inv.remainingAmount}
-                              value={settleInvAmount}
-                              onChange={(e) => setSettleInvAmount(Math.max(0, Number(e.target.value) || 0))}
+                              placeholder="مبلغ التحصيل"
+                              value={numInputValue(settleInvAmount)}
+                              onChange={(e) => setSettleInvAmount(Math.max(0, parseNumInput(e.target.value)))}
                               className="w-36 border border-[#D4D0C8] bg-white px-2.5 py-1.5 font-mono text-xs"
                             />
                             <button
@@ -769,10 +915,10 @@ export function AdminAccountingTab({
                 )}
               </select>
               <div className="grid grid-cols-2 gap-2">
-                <input type="number" min={1} placeholder="كارتونات" value={purCartons} onChange={(e) => setPurCartons(Number(e.target.value))} className="border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
-                <input type="number" min={0} placeholder="تكلفة الكارتون" value={purUnitCost} onChange={(e) => setPurUnitCost(Number(e.target.value))} className="border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
-                <input type="number" min={0} placeholder="تكلفة النقل" value={purTransport} onChange={(e) => setPurTransport(Number(e.target.value))} className="border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
-                <input type="number" min={0} placeholder="المدفوع" value={purPaid} onChange={(e) => setPurPaid(Number(e.target.value))} className="border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
+                <input required type="number" min={1} placeholder="عدد الكارتونات" value={numInputValue(purCartons)} onChange={(e) => setPurCartons(parseNumInput(e.target.value))} className="border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
+                <input required type="number" min={0} placeholder="تكلفة الكارتون (IQD)" value={numInputValue(purUnitCost)} onChange={(e) => setPurUnitCost(parseNumInput(e.target.value))} className="border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
+                <input type="number" min={0} placeholder="تكلفة النقل (اختياري)" value={numInputValue(purTransport)} onChange={(e) => setPurTransport(parseNumInput(e.target.value))} className="border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
+                <input type="number" min={0} placeholder="المدفوع (اتركه للآجل)" value={numInputValue(purPaid)} onChange={(e) => setPurPaid(parseNumInput(e.target.value))} className="border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
               </div>
               <button type="submit" disabled={suppliers.length === 0 || products.length === 0} className="w-full border border-[#1E1D1B] py-2 text-sm font-medium hover:bg-[#1E1D1B] hover:text-white disabled:opacity-40">
                 تسجيل الشراء وإدخال المخزون
@@ -817,8 +963,9 @@ export function AdminAccountingTab({
                               <input
                                 type="number"
                                 min={1}
-                                value={settleAmount}
-                                onChange={(e) => setSettleAmount(Number(e.target.value))}
+                                placeholder="مبلغ التسديد"
+                                value={numInputValue(settleAmount)}
+                                onChange={(e) => setSettleAmount(parseNumInput(e.target.value))}
                                 className="w-40 border border-[#D4D0C8] bg-white px-2.5 py-1.5 font-mono text-xs"
                               />
                               <button
@@ -877,33 +1024,73 @@ export function AdminAccountingTab({
               {Object.entries(EXPENSE_CATEGORY_LABELS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
             </select>
             <input required placeholder="بيان المصروف" value={expTitle} onChange={(e) => setExpTitle(e.target.value)} className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
-            <input required type="number" min={0} placeholder="المبلغ IQD" value={expAmount} onChange={(e) => setExpAmount(Number(e.target.value))} className="w-full border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
+            <input required type="number" min={0} placeholder="المبلغ (IQD)" value={numInputValue(expAmount)} onChange={(e) => setExpAmount(parseNumInput(e.target.value))} className="w-full border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
             <textarea rows={2} placeholder="ملاحظة" value={expNote} onChange={(e) => setExpNote(e.target.value)} className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
             <button type="submit" className="w-full bg-[#1E1D1B] py-2 text-sm text-white">حفظ المصروف</button>
           </form>
 
           <div className="overflow-x-auto border border-[#E2DFD9] bg-white lg:col-span-8">
-            <div className="flex items-center justify-between border-b border-[#E2DFD9] px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2DFD9] px-4 py-3">
               <span className="text-sm font-semibold">سجل المصروفات ({expenses.length})</span>
-              <button
-                type="button"
-                onClick={() =>
-                  exportToCsv(
-                    'expenses-report.csv',
-                    ['التاريخ', 'الفئة', 'البيان', 'المبلغ', 'ملاحظة'],
-                    expenses.map((e) => [
-                      formatDateTime(e.createdAt),
-                      EXPENSE_CATEGORY_LABELS[e.category],
-                      e.title,
-                      e.amount,
-                      e.note || '',
-                    ])
-                  )
-                }
-                className="border border-[#D4D0C8] px-3 py-1 text-xs"
-              >
-                تصدير CSV
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={exportingPdf}
+                  onClick={async () => {
+                    setExportingPdf(true);
+                    try {
+                      await exportTablePdf({
+                        titleAr: 'سجل المصروفات التشغيلية',
+                        titleEn: 'Operating Expenses Report',
+                        storeName: settings.storeName,
+                        columns: [
+                          { headerAr: 'التاريخ', headerEn: 'Date', align: 'center' },
+                          { headerAr: 'الفئة', headerEn: 'Category', align: 'center' },
+                          { headerAr: 'البيان', headerEn: 'Title', align: 'right' },
+                          { headerAr: 'المبلغ', headerEn: 'Amount', align: 'left' },
+                          { headerAr: 'ملاحظة', headerEn: 'Note', align: 'right' },
+                        ],
+                        rows: expenses.map((e) => [
+                          formatDateTime(e.createdAt),
+                          EXPENSE_CATEGORY_LABELS[e.category],
+                          e.title,
+                          formatCurrencyAmount(e.amount, settings.currency),
+                          e.note || '—',
+                        ]),
+                        summaryCards: [
+                          { labelAr: 'إجمالي المصروفات', labelEn: 'Total Expenses', value: formatCurrencyAmount(pnl.totalExpenses, settings.currency), accent: true },
+                        ],
+                        filename: 'expenses-report.pdf',
+                      });
+                    } finally {
+                      setExportingPdf(false);
+                    }
+                  }}
+                  className="flex items-center gap-1 border border-[#1E1D1B] bg-[#1E1D1B] px-3 py-1 text-xs text-white disabled:opacity-50"
+                >
+                  <FileDown className="h-3.5 w-3.5" />
+                  {exportingPdf ? 'جارٍ التصدير...' : 'تصدير PDF'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    exportToCsv(
+                      'expenses-report.csv',
+                      ['التاريخ', 'الفئة', 'البيان', 'المبلغ', 'ملاحظة'],
+                      expenses.map((e) => [
+                        formatDateTime(e.createdAt),
+                        EXPENSE_CATEGORY_LABELS[e.category],
+                        e.title,
+                        e.amount,
+                        e.note || '',
+                      ])
+                    )
+                  }
+                  className="border border-[#D4D0C8] px-3 py-1 text-xs"
+                >
+                  تصدير CSV
+                </button>
+              </div>
             </div>
             <table className="w-full text-right text-xs">
               <thead className="border-b border-[#E2DFD9] bg-[#FAF9F6] text-[#6B6760]">

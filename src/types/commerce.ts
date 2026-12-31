@@ -69,6 +69,11 @@ export interface AdministratorRecord {
   updatedAt?: Timestamp;
 }
 
+export interface BranchCustomLink {
+  label: string;
+  url: string;
+}
+
 export interface BranchRecord {
   id: string;
   slug: string;
@@ -78,6 +83,17 @@ export interface BranchRecord {
   city?: string;
   address?: string;
   mapUrl?: string;
+  displayLabel?: string;
+  storefrontTitle?: string;
+  storefrontSubtitle?: string;
+  heroImageUrl?: string;
+  workingHours?: string;
+  instagramUrl?: string;
+  facebookUrl?: string;
+  customLinks?: BranchCustomLink[];
+  deliveryPolicy?: string;
+  exchangePolicy?: string;
+  returnPolicy?: string;
   isActive: boolean;
   hideAllPrices: boolean;
   allowBranchPriceToggle?: boolean;

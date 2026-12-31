@@ -215,20 +215,20 @@ function HeroSection({
           className="mt-8 flex flex-wrap items-center gap-3.5"
         >
           <motion.a
-            whileHover={{ y: -2, scale: 1.01 }}
-            whileTap={{ scale: 0.97 }}
+            whileHover={{ y: -3, scale: 1.02 }}
+            whileTap={{ scale: 0.96 }}
             href="#catalog"
-            className="group flex items-center gap-2 rounded-full bg-white px-7 py-3.5 text-sm font-semibold text-[#11100E] shadow-lg transition hover:bg-[#FAF9F6]"
+            className="btn-shimmer group flex items-center gap-2 rounded-full bg-white px-7 py-3.5 text-sm font-semibold text-[#11100E] shadow-[0_14px_34px_-10px_rgba(255,255,255,0.45)] transition hover:bg-[#FAF9F6]"
           >
             {ctaText}
             <ArrowUpLeft className="h-4 w-4 transition-transform duration-300 group-hover:-translate-x-0.5 group-hover:-translate-y-0.5" />
           </motion.a>
           <motion.button
-            whileHover={{ y: -2 }}
-            whileTap={{ scale: 0.97 }}
+            whileHover={{ y: -3, scale: 1.01 }}
+            whileTap={{ scale: 0.96 }}
             type="button"
             onClick={onQuickAction}
-            className="rounded-full border border-white/40 bg-white/10 px-6 py-3.5 text-sm font-medium text-white backdrop-blur-md transition hover:bg-white/20"
+            className="rounded-full border border-white/45 bg-white/10 px-6 py-3.5 text-sm font-medium text-white backdrop-blur-md transition hover:bg-white/20"
           >
             {showPrices ? 'استعراض السلة والطلب' : 'استفسار سريع عبر واتساب'}
           </motion.button>
@@ -324,11 +324,25 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
 
         if (!visitLogged) {
           visitLogged = true;
-          const visitId = `vis_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-          void setDoc(doc(db, 'branchVisits', visitId), {
-            branchId: bData.slug,
-            createdAt: serverTimestamp(),
-          }).catch(() => {});
+          const sessionKey = `visited_branch_${bData.slug}`;
+          let alreadyLogged = false;
+          try {
+            alreadyLogged = sessionStorage.getItem(sessionKey) === '1';
+          } catch {
+            alreadyLogged = false;
+          }
+          if (!alreadyLogged) {
+            try {
+              sessionStorage.setItem(sessionKey, '1');
+            } catch {
+              // ignore storage errors
+            }
+            const visitId = `vis_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+            void setDoc(doc(db, 'branchVisits', visitId), {
+              branchId: bData.slug,
+              createdAt: serverTimestamp(),
+            }).catch(() => {});
+          }
         }
       },
       () => {
@@ -491,19 +505,46 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
   const insideCategoriesAd = visibleAds.find((a) => a.placement === 'inside_categories');
   const footerAd = visibleAds.find((a) => a.placement === 'footer_banner');
 
+  const branchLabel = (isBranchMode && branch?.displayLabel?.trim()) || 'واجهة مبيعات';
+
   const heroImageSrc =
-    heroAd?.imageUrl || sanitizeImageUrl(settings.heroImageUrl) || HERO_FALLBACK;
+    heroAd?.imageUrl ||
+    (isBranchMode && sanitizeImageUrl(branch?.heroImageUrl)) ||
+    sanitizeImageUrl(settings.heroImageUrl) ||
+    HERO_FALLBACK;
   const heroTitleText =
-    heroAd?.title || settings.heroTitle || 'فخامة الحجر والبورسلان في مساحة معمارية واحدة';
+    heroAd?.title ||
+    (isBranchMode && branch?.storefrontTitle?.trim()) ||
+    settings.heroTitle ||
+    'فخامة الحجر والبورسلان في مساحة معمارية واحدة';
   const heroSubtitleText =
-    heroAd?.description || settings.heroSubtitle || settings.description;
+    heroAd?.description ||
+    (isBranchMode && branch?.storefrontSubtitle?.trim()) ||
+    settings.heroSubtitle ||
+    settings.description;
   const heroCtaLabel = settings.heroCtaText || 'تصفح المجموعات';
+
+  const activeDescription =
+    (isBranchMode && branch?.storefrontSubtitle?.trim()) || settings.description;
+  const activeWorkingHours =
+    (isBranchMode && branch?.workingHours?.trim()) || settings.workingHours;
+  const activeInstagram =
+    (isBranchMode && branch?.instagramUrl?.trim()) || settings.instagramUrl;
+  const activeFacebook =
+    (isBranchMode && branch?.facebookUrl?.trim()) || settings.facebookUrl;
+  const activeCustomLinks = isBranchMode ? branch?.customLinks || [] : [];
+  const activeDeliveryPolicy =
+    (isBranchMode && branch?.deliveryPolicy?.trim()) || settings.deliveryPolicy;
+  const activeExchangePolicy =
+    (isBranchMode && branch?.exchangePolicy?.trim()) || settings.exchangePolicy;
+  const activeReturnPolicy =
+    (isBranchMode && branch?.returnPolicy?.trim()) || settings.returnPolicy;
 
   const catalogSubtitle = useMemo(() => {
     if (isBranchMode) {
       return showPrices
-        ? `الأسعار الخاصة بفرع ${branch?.name || ''} بعملة (${settings.currency}) مع حاسبة الأمتار والكارتونات`
-        : 'كتالوج الفرع الموحّد — يمكنك اختيار المنتج وإرسال طلب تجهيز مباشر';
+        ? `أسعار ${branch?.name || 'المبيعات'} بعملة (${settings.currency}) مع حاسبة الأمتار والكارتونات`
+        : 'كتالوج المبيعات الموحّد — اختر المنتج وأرسل طلب تجهيز مباشر';
     }
     return showPrices
       ? `جميع الأسعار بعملة (${settings.currency}) مع حاسبة الأمتار والكارتونات`
@@ -513,7 +554,7 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
   if (branchLoading) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#FAF9F6] text-sm text-[#6B6760]">
-        جارٍ تحميل واجهة الفرع...
+        جارٍ تحميل واجهة المبيعات...
       </div>
     );
   }
@@ -521,14 +562,14 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
   if (isBranchMode && branchNotFound) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-[#FAF9F6] px-6 text-center">
-        <h1 className="font-display text-4xl font-bold text-[#171717]">رابط الفرع غير متاح</h1>
+        <h1 className="font-display text-4xl font-bold text-[#171717]">رابط المبيعات غير متاح</h1>
         <p className="mt-3 max-w-md text-sm text-[#6B6760]">
           قد يكون هذا الرابط معطّلاً أو غير صحيح. يمكنك تصفح المعرض الرئيسي بدلاً من ذلك.
         </p>
         <button
           type="button"
           onClick={() => onNavigate('/')}
-          className="mt-6 rounded-full bg-[#1E1D1B] px-7 py-3 text-sm font-medium text-white hover:bg-[#35332E]"
+          className="btn-shimmer mt-6 rounded-full bg-[#1E1D1B] px-7 py-3 text-sm font-medium text-white hover:bg-[#35332E]"
         >
           الانتقال للمعرض الرئيسي
         </button>
@@ -575,25 +616,35 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
             <div className="flex shrink-0 items-center gap-3">
               {showPrices ? (
                 <motion.button
-                  whileTap={{ scale: 0.96 }}
+                  whileHover={{ y: -1, scale: 1.02 }}
+                  whileTap={{ scale: 0.95 }}
                   type="button"
                   onClick={() => setDrawerOpen(true)}
-                  className="flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full bg-[var(--store-accent,#1E1D1B)] px-5 py-2 text-xs font-medium text-[#FAF9F6] shadow-sm transition-opacity hover:opacity-90"
+                  className="btn-shimmer flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full bg-[var(--store-accent,#1E1D1B)] px-5 py-2 text-xs font-medium text-[#FAF9F6] shadow-md transition hover:shadow-lg"
                 >
                   <ShoppingBag className="h-4 w-4" />
                   <span>السلة</span>
-                  <span className="font-mono tabular-nums">({activeCart.length})</span>
+                  <motion.span
+                    key={activeCart.length}
+                    initial={{ scale: 0.65, opacity: 0.6 }}
+                    animate={{ scale: 1, opacity: 1 }}
+                    transition={{ type: 'spring', stiffness: 420, damping: 18 }}
+                    className="font-mono tabular-nums"
+                  >
+                    ({activeCart.length})
+                  </motion.span>
                 </motion.button>
               ) : (
                 <motion.a
-                  whileTap={{ scale: 0.96 }}
+                  whileHover={{ y: -1, scale: 1.02 }}
+                  whileTap={{ scale: 0.95 }}
                   href={formatWhatsAppHref(activeWhatsapp)}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full bg-[var(--store-accent,#1E1D1B)] px-5 py-2 text-xs font-medium text-[#FAF9F6] shadow-sm transition-opacity hover:opacity-90"
+                  className="btn-shimmer flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full bg-[var(--store-accent,#1E1D1B)] px-5 py-2 text-xs font-medium text-[#FAF9F6] shadow-md transition hover:shadow-lg"
                 >
                   <MessageCircle className="h-4 w-4" />
-                  <span>{isBranchMode ? 'واتساب الفرع' : 'واتساب المعرض'}</span>
+                  <span>{isBranchMode ? 'واتساب المبيعات' : 'واتساب المعرض'}</span>
                 </motion.a>
               )}
             </div>
@@ -612,7 +663,7 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
           alt={settings.storeName}
           eyebrow={
             isBranchMode && branch
-              ? `واجهة الفرع · ${branch.name}${branch.city ? ` · ${branch.city}` : ''}`
+              ? `${branchLabel} · ${branch.name}${branch.city ? ` · ${branch.city}` : ''}`
               : settings.storeTagline || 'معرض السيراميك والبورسلان'
           }
           title={heroTitleText}
@@ -882,7 +933,7 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
                           ) : (
                             <span className="flex items-center gap-1.5 text-xs font-semibold text-[#1E1D1B]">
                               {isBranchMode ? (
-                                'اطلب عبر الفرع'
+                                'اطلب الآن'
                               ) : (
                                 <>
                                   <MessageCircle className="h-3.5 w-3.5" />
@@ -891,7 +942,7 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
                               )}
                             </span>
                           )}
-                          <span className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[#F2F0EC] text-[#171717] transition duration-300 group-hover:bg-[var(--store-accent,#1E1D1B)] group-hover:text-white">
+                          <span className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[#F2F0EC] text-[#171717] transition duration-300 group-hover:scale-110 group-hover:bg-[var(--store-accent,#1E1D1B)] group-hover:text-white">
                             <ArrowUpLeft className="h-4 w-4" />
                           </span>
                         </div>
@@ -920,9 +971,9 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
         <section id="policies" className="border-t border-[#E2DFD9] bg-[#F2F0EB] py-16">
           <div className="mx-auto grid max-w-7xl grid-cols-1 gap-6 px-4 sm:px-6 md:grid-cols-3 lg:px-8">
             {[
-              { title: 'سياسة التوصيل', body: settings.deliveryPolicy },
-              { title: 'سياسة الاستبدال', body: settings.exchangePolicy },
-              { title: 'سياسة الإرجاع', body: settings.returnPolicy },
+              { title: 'سياسة التوصيل', body: activeDeliveryPolicy },
+              { title: 'سياسة الاستبدال', body: activeExchangePolicy },
+              { title: 'سياسة الإرجاع', body: activeReturnPolicy },
             ].map((item, idx) => (
               <motion.div
                 key={item.title}
@@ -949,8 +1000,10 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
             className="mx-auto grid max-w-7xl grid-cols-1 gap-10 px-4 sm:px-6 md:grid-cols-3 lg:px-8"
           >
             <div>
-              <h4 className="font-display text-2xl font-bold text-white">{settings.storeName}</h4>
-              <p className="mt-2.5 text-xs leading-relaxed text-[#B5B0A6]">{settings.description}</p>
+              <h4 className="font-display text-2xl font-bold text-white">
+                {isBranchMode && branch ? branch.storefrontTitle?.trim() || branch.name : settings.storeName}
+              </h4>
+              <p className="mt-2.5 text-xs leading-relaxed text-[#B5B0A6]">{activeDescription}</p>
             </div>
             <div className="space-y-2.5 text-xs">
               <h5 className="font-semibold text-white">معلومات التواصل</h5>
@@ -966,10 +1019,10 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
                   {isBranchMode && branch?.address ? branch.address : settings.address}
                 </p>
               )}
-              {settings.workingHours && (
+              {activeWorkingHours && (
                 <p className="flex items-center gap-2 text-[#CFCAC2]">
                   <Clock className="h-3.5 w-3.5 shrink-0 text-[#C8A97E]" />
-                  {settings.workingHours}
+                  {activeWorkingHours}
                 </p>
               )}
               {(isBranchMode && branch?.mapUrl ? branch.mapUrl : settings.mapUrl) && (
@@ -984,11 +1037,11 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
                   عرض الموقع الجغرافي
                 </a>
               )}
-              {(settings.instagramUrl || settings.facebookUrl) && (
+              {(activeInstagram || activeFacebook || activeCustomLinks.length > 0) && (
                 <div className="flex flex-wrap items-center gap-4 pt-2">
-                  {settings.instagramUrl && (
+                  {activeInstagram && (
                     <a
-                      href={validateSafeHref(settings.instagramUrl)}
+                      href={validateSafeHref(activeInstagram)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="text-[#D8D4CC] underline underline-offset-4 hover:text-white"
@@ -996,9 +1049,9 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
                       إنستغرام
                     </a>
                   )}
-                  {settings.facebookUrl && (
+                  {activeFacebook && (
                     <a
-                      href={validateSafeHref(settings.facebookUrl)}
+                      href={validateSafeHref(activeFacebook)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="text-[#D8D4CC] underline underline-offset-4 hover:text-white"
@@ -1006,6 +1059,17 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
                       فيسبوك
                     </a>
                   )}
+                  {activeCustomLinks.map((lnk, idx) => (
+                    <a
+                      key={`${lnk.label}_${idx}`}
+                      href={validateSafeHref(lnk.url)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[#D8D4CC] underline underline-offset-4 hover:text-white"
+                    >
+                      {lnk.label}
+                    </a>
+                  ))}
                 </div>
               )}
             </div>
@@ -1064,7 +1128,6 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
           currency={settings.currency}
           ordersEnabled={settings.ordersEnabled}
           deliveryFee={isBranchMode ? 0 : settings.deliveryFee}
-          freeDeliveryThreshold={isBranchMode ? 0 : settings.freeDeliveryThreshold}
           whatsappNumber={activeWhatsapp}
         />
       </div>

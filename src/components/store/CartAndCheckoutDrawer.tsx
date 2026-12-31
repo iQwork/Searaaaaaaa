@@ -42,7 +42,6 @@ interface CartAndCheckoutDrawerProps {
   currency?: string;
   ordersEnabled: boolean;
   deliveryFee?: number;
-  freeDeliveryThreshold?: number;
   whatsappNumber?: string;
 }
 
@@ -67,7 +66,6 @@ export function CartAndCheckoutDrawer({
   currency = 'IQD',
   ordersEnabled,
   deliveryFee = 0,
-  freeDeliveryThreshold = 0,
   whatsappNumber,
 }: CartAndCheckoutDrawerProps) {
   const [step, setStep] = useState<'cart' | 'checkout' | 'done'>(
@@ -137,9 +135,8 @@ export function CartAndCheckoutDrawer({
 
   const effectiveDeliveryFee = useMemo(() => {
     if (!showPrices || deliveryMethod !== 'delivery' || deliveryFee <= 0 || subtotal <= 0) return 0;
-    if (freeDeliveryThreshold > 0 && subtotal >= freeDeliveryThreshold) return 0;
     return deliveryFee;
-  }, [showPrices, deliveryMethod, deliveryFee, freeDeliveryThreshold, subtotal]);
+  }, [showPrices, deliveryMethod, deliveryFee, subtotal]);
 
   const finalTotal = Math.max(0, subtotal - discountAmount);
 
@@ -707,12 +704,6 @@ export function CartAndCheckoutDrawer({
                         <span className="font-mono tabular-nums">{formatCurrencyAmount(effectiveDeliveryFee, currency)}</span>
                       </div>
                     )}
-                    {freeDeliveryThreshold > 0 && deliveryMethod === 'delivery' && subtotal >= freeDeliveryThreshold && (
-                      <div className="flex justify-between text-emerald-700">
-                        <span>التوصيل</span>
-                        <span>مجاني</span>
-                      </div>
-                    )}
                     <div className="flex justify-between border-t border-[#ECEAE4] pt-2 text-base font-bold text-[#171717]">
                       <span>الإجمالي النهائي</span>
                       <span className="font-mono tabular-nums">{formatCurrencyAmount(finalTotal, currency)}</span>
@@ -722,31 +713,34 @@ export function CartAndCheckoutDrawer({
 
                 {step === 'cart' ? (
                   <motion.button
-                    whileTap={{ scale: 0.98 }}
+                    whileHover={{ y: -2, scale: 1.01 }}
+                    whileTap={{ scale: 0.97 }}
                     type="button"
                     disabled={cart.length === 0}
                     onClick={() => setStep('checkout')}
-                    className="w-full rounded-xl bg-[var(--store-accent,#1E1D1B)] py-3.5 text-sm font-medium text-white shadow-sm transition hover:opacity-92 disabled:opacity-40"
+                    className="btn-shimmer w-full rounded-xl bg-[var(--store-accent,#1E1D1B)] py-3.5 text-sm font-semibold text-white shadow-md transition hover:shadow-lg disabled:opacity-40"
                   >
                     المتابعة لإتمام الطلب
                   </motion.button>
                 ) : (
                   <div className="flex gap-2">
                     {(sourceType === 'main_store' || showPrices) && (
-                      <button
+                      <motion.button
+                        whileTap={{ scale: 0.96 }}
                         type="button"
                         onClick={() => setStep('cart')}
                         className="rounded-xl border border-[#D4D0C8] px-4 py-3 text-xs font-medium hover:bg-[#F2F0EC]"
                       >
                         رجوع
-                      </button>
+                      </motion.button>
                     )}
                     <motion.button
-                      whileTap={{ scale: 0.98 }}
+                      whileHover={{ y: -2, scale: 1.01 }}
+                      whileTap={{ scale: 0.97 }}
                       type="submit"
                       form="ceramic-checkout-form"
                       disabled={submitting || computedItems.length === 0}
-                      className="flex-1 rounded-xl bg-[#1E1D1B] py-3.5 text-sm font-medium text-white shadow-sm transition hover:bg-[#35332E] disabled:opacity-50"
+                      className="btn-shimmer flex-1 rounded-xl bg-[#1E1D1B] py-3.5 text-sm font-semibold text-white shadow-md transition hover:bg-[#35332E] disabled:opacity-50"
                     >
                       {submitting ? 'جارٍ تسجيل الطلب...' : 'تأكيد وإرسال الطلب'}
                     </motion.button>

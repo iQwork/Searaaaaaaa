@@ -1,5 +1,13 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { collection, getDocs, limit, onSnapshot, query } from 'firebase/firestore';
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import {
+  collection,
+  getCountFromServer,
+  getDocs,
+  limit,
+  onSnapshot,
+  query,
+  where,
+} from 'firebase/firestore';
 import { LogOut, RefreshCw, ScanLine } from 'lucide-react';
 import { db } from '../../firebase';
 import { useAuth } from '../../contexts/AuthContext';
@@ -29,7 +37,12 @@ import { AdminOrdersTab } from './AdminOrdersTab';
 import { AdminInventoryTab } from './AdminInventoryTab';
 import { AdminAccountingTab } from './AdminAccountingTab';
 import { AdminOperationsTab } from './AdminOperationsTab';
-import { BarcodeScannerModal } from '../common/BarcodeScannerModal';
+
+const BarcodeScannerModal = lazy(() =>
+  import('../common/BarcodeScannerModal').then((m) => ({
+    default: m.BarcodeScannerModal,
+  }))
+);
 
 type AdminSection =
   | 'overview'
@@ -73,111 +86,180 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
   const [allAds, setAllAds] = useState<AdvertisementRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
 
+  const loadedTabsRef = useRef<Set<string>>(new Set());
   const isAuthorized = role === 'root_owner' || role === 'main_admin';
   const actorRole: 'root_owner' | 'main_admin' = role === 'root_owner' ? 'root_owner' : 'main_admin';
 
-  const loadAllAdminData = useCallback(async () => {
-    if (!isAuthorized) return;
-    try {
-      const [
-        cSnap,
-        bSnap,
-        vSnap,
-        oSnap,
-        wSnap,
-        iSnap,
-        mSnap,
-        cuSnap,
-        suSnap,
-        puSnap,
-        exSnap,
-        inSnap,
-        txSnap,
-        diSnap,
-        adSnap,
-        alSnap,
-      ] = await Promise.all([
-        getDocs(query(collection(db, 'productCosts'), limit(150))),
-        getDocs(query(collection(db, 'branches'), limit(100))),
-        getDocs(query(collection(db, 'branchVisits'), limit(500))),
-        getDocs(query(collection(db, 'orders'), limit(200))),
-        getDocs(query(collection(db, 'warehouses'), limit(20))),
-        getDocs(query(collection(db, 'inventory'), limit(200))),
-        getDocs(query(collection(db, 'inventoryMovements'), limit(150))),
-        getDocs(query(collection(db, 'customers'), limit(200))),
-        getDocs(query(collection(db, 'suppliers'), limit(100))),
-        getDocs(query(collection(db, 'purchases'), limit(150))),
-        getDocs(query(collection(db, 'expenses'), limit(150))),
-        getDocs(query(collection(db, 'invoices'), limit(150))),
-        getDocs(query(collection(db, 'financialTransactions'), limit(250))),
-        getDocs(query(collection(db, 'discounts'), limit(50))),
-        getDocs(query(collection(db, 'advertisements'), limit(50))),
-        getDocs(query(collection(db, 'auditLogs'), limit(150))),
-      ]);
+  // Fetch only the collections required for a specific admin section (cuts Firestore reads by ~80%+)
+  const loadSectionData = useCallback(
+    async (target: AdminSection, force = false) => {
+      if (!isAuthorized) return;
+      if (!force && loadedTabsRef.current.has(target)) return;
 
-      const cm: Record<string, ProductCostRecord> = {};
-      for (const d of cSnap.docs) cm[d.id] = d.data() as ProductCostRecord;
-      setCostsMap(cm);
-
-      setBranches(bSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BranchRecord, 'id'>) })));
-
-      if (role === 'root_owner' || permissions.canManageBranchPricing) {
-        try {
-          const bpSnap = await getDocs(query(collection(db, 'branchPricing'), limit(300)));
-          const bpMap: Record<string, BranchPricingRecord> = {};
-          for (const d of bpSnap.docs) {
-            bpMap[d.id] = { id: d.id, ...(d.data() as Omit<BranchPricingRecord, 'id'>) };
-          }
-          setBranchPricingMap(bpMap);
-        } catch {
-          setBranchPricingMap({});
+      try {
+        if (target === 'overview') {
+          // Revenue summary only needs recent financial transactions (orders/inventory/branches are already live!)
+          const txSnap = await getDocs(query(collection(db, 'financialTransactions'), limit(100)));
+          setTransactions(txSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FinancialTxRecord, 'id'>) })));
         }
+
+        if (target === 'catalog' || target === 'orders' || scannerOpen) {
+          const tasks: Promise<void>[] = [];
+          if (force || !loadedTabsRef.current.has('costs')) {
+            tasks.push(
+              getDocs(query(collection(db, 'productCosts'), limit(150))).then((snap) => {
+                const cm: Record<string, ProductCostRecord> = {};
+                for (const d of snap.docs) cm[d.id] = d.data() as ProductCostRecord;
+                setCostsMap(cm);
+                loadedTabsRef.current.add('costs');
+              })
+            );
+          }
+          if (force || !loadedTabsRef.current.has('warehouses')) {
+            tasks.push(
+              getDocs(query(collection(db, 'warehouses'), limit(20))).then((snap) => {
+                setWarehouses(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WarehouseRecord, 'id'>) })));
+                loadedTabsRef.current.add('warehouses');
+              })
+            );
+          }
+          await Promise.all(tasks);
+        }
+
+        if (target === 'inventory') {
+          const [wSnap, mSnap] = await Promise.all([
+            getDocs(query(collection(db, 'warehouses'), limit(20))),
+            getDocs(query(collection(db, 'inventoryMovements'), limit(120))),
+          ]);
+          setWarehouses(wSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WarehouseRecord, 'id'>) })));
+          const movList = mSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InventoryMovementRecord, 'id'>) }));
+          movList.sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0));
+          setMovements(movList);
+          loadedTabsRef.current.add('warehouses');
+        }
+
+        if (target === 'accounting') {
+          const [wSnap, suSnap, puSnap, exSnap, txSnap] = await Promise.all([
+            getDocs(query(collection(db, 'warehouses'), limit(20))),
+            getDocs(query(collection(db, 'suppliers'), limit(80))),
+            getDocs(query(collection(db, 'purchases'), limit(120))),
+            getDocs(query(collection(db, 'expenses'), limit(120))),
+            getDocs(query(collection(db, 'financialTransactions'), limit(200))),
+          ]);
+          setWarehouses(wSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WarehouseRecord, 'id'>) })));
+          setSuppliers(suSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SupplierRecord, 'id'>) })));
+          setPurchases(puSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PurchaseRecord, 'id'>) })));
+          setExpenses(exSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ExpenseRecord, 'id'>) })));
+          setTransactions(txSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FinancialTxRecord, 'id'>) })));
+          loadedTabsRef.current.add('warehouses');
+        }
+
+        if (target === 'branches') {
+          if (role === 'root_owner' || permissions.canManageBranchPricing) {
+            try {
+              const bpSnap = await getDocs(query(collection(db, 'branchPricing'), limit(250)));
+              const bpMap: Record<string, BranchPricingRecord> = {};
+              for (const d of bpSnap.docs) {
+                bpMap[d.id] = { id: d.id, ...(d.data() as Omit<BranchPricingRecord, 'id'>) };
+              }
+              setBranchPricingMap(bpMap);
+            } catch {
+              setBranchPricingMap({});
+            }
+          }
+          // Count branch visits server-side (1 read per 1,000 docs instead of downloading 500 docs!)
+          if (branches.length > 0) {
+            const vc: Record<string, number> = {};
+            await Promise.all(
+              branches.map(async (b) => {
+                try {
+                  const cnt = await getCountFromServer(
+                    query(collection(db, 'branchVisits'), where('branchId', '==', b.slug))
+                  );
+                  vc[b.slug] = cnt.data().count;
+                } catch {
+                  vc[b.slug] = 0;
+                }
+              })
+            );
+            setBranchVisits(vc);
+          }
+        }
+
+        if (target === 'customers') {
+          const cuSnap = await getDocs(query(collection(db, 'customers'), limit(150)));
+          setCustomers(cuSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CustomerRecord, 'id'>) })));
+        }
+
+        if (target === 'ads') {
+          const [diSnap, adSnap] = await Promise.all([
+            getDocs(query(collection(db, 'discounts'), limit(50))),
+            getDocs(query(collection(db, 'advertisements'), limit(50))),
+          ]);
+          setDiscounts(diSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<DiscountRecord, 'id'>) })));
+          setAllAds(adSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AdvertisementRecord, 'id'>) })));
+        }
+
+        if (target === 'audit') {
+          const alSnap = await getDocs(query(collection(db, 'auditLogs'), limit(120)));
+          const alList = alSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AuditLogRecord, 'id'>) }));
+          alList.sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0));
+          setAuditLogs(alList);
+        }
+
+        loadedTabsRef.current.add(target);
+      } catch (err) {
+        setNotice(err instanceof Error ? err.message : 'تعذر تحميل بعض بيانات القسم.');
       }
-
-      const vc: Record<string, number> = {};
-      for (const d of vSnap.docs) {
-        const bid = String(d.data()?.branchId || '');
-        if (bid) vc[bid] = (vc[bid] || 0) + 1;
-      }
-      setBranchVisits(vc);
-
-      const oList = oSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<OrderRecord, 'id'>) }));
-      oList.sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0));
-      setOrders(oList);
-
-      setWarehouses(wSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WarehouseRecord, 'id'>) })));
-      setInventory(iSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InventoryRecord, 'id'>) })));
-
-      const movList = mSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InventoryMovementRecord, 'id'>) }));
-      movList.sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0));
-      setMovements(movList);
-
-      setCustomers(cuSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CustomerRecord, 'id'>) })));
-      setSuppliers(suSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SupplierRecord, 'id'>) })));
-      setPurchases(puSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PurchaseRecord, 'id'>) })));
-      setExpenses(exSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ExpenseRecord, 'id'>) })));
-      setInvoices(inSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InvoiceRecord, 'id'>) })));
-      setTransactions(txSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FinancialTxRecord, 'id'>) })));
-      setDiscounts(diSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<DiscountRecord, 'id'>) })));
-      setAllAds(adSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AdvertisementRecord, 'id'>) })));
-
-      const alList = alSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AuditLogRecord, 'id'>) }));
-      alList.sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0));
-      setAuditLogs(alList);
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'تعذر تحميل بعض بيانات الإدارة.');
-    }
-  }, [isAuthorized, role, permissions.canManageBranchPricing]);
+    },
+    [isAuthorized, role, permissions.canManageBranchPricing, scannerOpen, branches]
+  );
 
   useEffect(() => {
-    void loadAllAdminData();
-  }, [loadAllAdminData]);
+    void loadSectionData(section);
+  }, [section, loadSectionData]);
 
-  // Real-time listeners for live operational tables (zero manual refresh needed)
+  // Also ensure warehouses/costs load when scanner opens directly from overview
+  useEffect(() => {
+    if (scannerOpen && !loadedTabsRef.current.has('warehouses')) {
+      void loadSectionData('catalog');
+    }
+  }, [scannerOpen, loadSectionData]);
+
+  // Fetch server-side branch visit counts once branches resolve on the branches tab
+  const visitsFetchedForRef = useRef('');
+  useEffect(() => {
+    if (!isAuthorized || section !== 'branches' || branches.length === 0) return;
+    const key = branches.map((b) => b.slug).join('|');
+    if (visitsFetchedForRef.current === key) return;
+    visitsFetchedForRef.current = key;
+    let cancelled = false;
+    (async () => {
+      const vc: Record<string, number> = {};
+      await Promise.all(
+        branches.map(async (b) => {
+          try {
+            const cnt = await getCountFromServer(
+              query(collection(db, 'branchVisits'), where('branchId', '==', b.slug))
+            );
+            vc[b.slug] = cnt.data().count;
+          } catch {
+            vc[b.slug] = 0;
+          }
+        })
+      );
+      if (!cancelled) setBranchVisits(vc);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthorized, section, branches]);
+
+  // Real-time listeners for core live tables ONLY (tight limits = minimal Spark reads)
   useEffect(() => {
     if (!isAuthorized) return;
     const unsubOrders = onSnapshot(
-      query(collection(db, 'orders'), limit(200)),
+      query(collection(db, 'orders'), limit(60)),
       (snap) => {
         const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<OrderRecord, 'id'>) }));
         list.sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0));
@@ -186,21 +268,21 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
       () => {}
     );
     const unsubInv = onSnapshot(
-      query(collection(db, 'inventory'), limit(200)),
+      query(collection(db, 'inventory'), limit(120)),
       (snap) => {
         setInventory(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InventoryRecord, 'id'>) })));
       },
       () => {}
     );
     const unsubInvoices = onSnapshot(
-      query(collection(db, 'invoices'), limit(150)),
+      query(collection(db, 'invoices'), limit(60)),
       (snap) => {
         setInvoices(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InvoiceRecord, 'id'>) })));
       },
       () => {}
     );
     const unsubBranches = onSnapshot(
-      query(collection(db, 'branches'), limit(100)),
+      query(collection(db, 'branches'), limit(50)),
       (snap) => {
         setBranches(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BranchRecord, 'id'>) })));
       },
@@ -215,7 +297,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
   }, [isAuthorized]);
 
   const handleRefreshAll = async () => {
-    await Promise.all([refreshCatalog(), loadAllAdminData()]);
+    await Promise.all([refreshCatalog(), loadSectionData(section, true)]);
   };
 
   if (!user || !isAuthorized) {
@@ -536,20 +618,24 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
         </main>
       </div>
 
-      <BarcodeScannerModal
-        open={scannerOpen}
-        onClose={() => setScannerOpen(false)}
-        products={products}
-        pricingMap={pricingMap}
-        inventory={inventory}
-        warehouses={warehouses}
-        currency={settings.currency}
-        actorRole={actorRole}
-        onCompleted={async (msg) => {
-          setNotice(msg);
-          await handleRefreshAll();
-        }}
-      />
+      {scannerOpen && (
+        <Suspense fallback={null}>
+          <BarcodeScannerModal
+            open={scannerOpen}
+            onClose={() => setScannerOpen(false)}
+            products={products}
+            pricingMap={pricingMap}
+            inventory={inventory}
+            warehouses={warehouses}
+            currency={settings.currency}
+            actorRole={actorRole}
+            onCompleted={async (msg) => {
+              setNotice(msg);
+              await handleRefreshAll();
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

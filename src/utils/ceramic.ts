@@ -274,3 +274,47 @@ export function buildAppUrl(routePath: string): string {
   const normalized = routePath.startsWith('/') ? routePath : `/${routePath}`;
   return `${window.location.origin}${base}${normalized}`;
 }
+
+/**
+ * Displays empty string instead of annoying default "0" inside numeric inputs.
+ */
+export function numInputValue(val: number | undefined | null): string | number {
+  if (val === undefined || val === null || !Number.isFinite(val) || val === 0) return '';
+  return val;
+}
+
+export function parseNumInput(raw: string): number {
+  const trimmed = raw.trim();
+  if (!trimmed) return 0;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+}
+
+export interface InternalCostBreakdown {
+  baseCostPerCarton: number;
+  shippingPerCarton: number;
+  landedCostPerCarton: number;
+  landedCostPerMeter: number;
+  landedCostPerPiece: number;
+}
+
+export function calculateInternalCostBreakdown(
+  costPerCarton: number,
+  shippingPerCarton: number,
+  sqmPerCarton: number,
+  piecesPerCarton: number,
+): InternalCostBreakdown {
+  const safeSqm = sqmPerCarton > 0 ? sqmPerCarton : 1;
+  const safePieces = piecesPerCarton > 0 ? piecesPerCarton : 1;
+  const base = Math.max(0, Number(costPerCarton) || 0);
+  const ship = Math.max(0, Number(shippingPerCarton) || 0);
+  const landed = base + ship;
+  return {
+    baseCostPerCarton: Math.round(base),
+    shippingPerCarton: Math.round(ship),
+    landedCostPerCarton: Math.round(landed),
+    landedCostPerMeter: Math.round(landed / safeSqm),
+    landedCostPerPiece: Math.round(landed / safePieces),
+  };
+}
+

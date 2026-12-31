@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { collection, getDocs, limit, query } from 'firebase/firestore';
-import { FileText, Search } from 'lucide-react';
+import { FileDown, FileText, Search } from 'lucide-react';
 import { db } from '../../firebase';
 import type {
   OrderRecord,
@@ -18,10 +18,14 @@ import {
   exportToCsv,
   formatDateTime,
   formatIQD,
+  numInputValue,
   ORDER_STATUS_LABELS,
   ORDER_STATUS_LIST,
+  parseNumInput,
   validateSafeHref,
 } from '../../utils/ceramic';
+import { exportOrderPdf, exportTablePdf } from '../../utils/pdfExport';
+import { useStore } from '../../contexts/StoreContext';
 
 interface Props {
   orders: OrderRecord[];
@@ -53,6 +57,7 @@ export function AdminOrdersTab({
   onRefresh,
   onNotify,
 }: Props) {
+  const { settings } = useStore();
   const [search, setSearch] = useState('');
   const [sourceFilter, setSourceFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -65,6 +70,7 @@ export function AdminOrdersTab({
   const [note, setNote] = useState('');
   const [paidAmount, setPaidAmount] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   const productsMap = useMemo(() => {
     const m: Record<string, ProductRecord> = {};
@@ -199,6 +205,49 @@ export function AdminOrdersTab({
         </select>
         <button
           type="button"
+          disabled={exportingPdf || filtered.length === 0}
+          onClick={async () => {
+            setExportingPdf(true);
+            try {
+              await exportTablePdf({
+                titleAr: 'سجل الطلبات والمبيعات',
+                titleEn: 'Orders & Sales Report',
+                storeName: settings.storeName,
+                storeLogoUrl: settings.logoUrl,
+                accentColor: settings.accentColor,
+                columns: [
+                  { headerAr: 'رقم الطلب', headerEn: 'Order', align: 'center' },
+                  { headerAr: 'التاريخ', headerEn: 'Date', align: 'center' },
+                  { headerAr: 'العميل', headerEn: 'Customer', align: 'right' },
+                  { headerAr: 'الهاتف', headerEn: 'Phone', align: 'center' },
+                  { headerAr: 'المحافظة', headerEn: 'Gov', align: 'center' },
+                  { headerAr: 'الحالة', headerEn: 'Status', align: 'center' },
+                  { headerAr: 'الإجمالي', headerEn: 'Total', align: 'left' },
+                ],
+                rows: filtered.map((o) => [
+                  o.orderNumber,
+                  formatDateTime(o.createdAt),
+                  o.customerName,
+                  o.phone,
+                  o.governorate,
+                  ORDER_STATUS_LABELS[o.status],
+                  o.finalTotal > 0 ? formatIQD(o.finalTotal) : '—',
+                ]),
+                footerNote: settings.invoiceFooterNote,
+                filename: 'ceramic-orders.pdf',
+                orientation: 'landscape',
+              });
+            } finally {
+              setExportingPdf(false);
+            }
+          }}
+          className="flex items-center gap-1.5 bg-[#1E1D1B] px-3 py-2 text-xs font-medium text-white hover:bg-[#35332E] disabled:opacity-50"
+        >
+          <FileDown className="h-3.5 w-3.5" />
+          {exportingPdf ? 'جارٍ التصدير...' : 'تصدير PDF'}
+        </button>
+        <button
+          type="button"
           onClick={() =>
             exportToCsv(
               'ceramic-orders.csv',
@@ -230,9 +279,26 @@ export function AdminOrdersTab({
                 {selectedOrder.customerName} · {selectedOrder.phone} · المصدر: {selectedOrder.branchId === 'main_store' ? 'المتجر الرئيسي' : selectedOrder.branchId} · {formatDateTime(selectedOrder.createdAt)}
               </p>
             </div>
-            <button type="button" onClick={() => setSelectedOrder(null)} className="text-xs underline">
-              إغلاق
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={exportingPdf}
+                onClick={async () => {
+                  setExportingPdf(true);
+                  try {
+                    await exportOrderPdf(selectedOrder, settings, undefined, products);
+                  } finally {
+                    setExportingPdf(false);
+                  }
+                }}
+                className="flex items-center gap-1 border border-[#1E1D1B] px-3 py-1.5 text-xs font-medium hover:bg-[#1E1D1B] hover:text-white disabled:opacity-50"
+              >
+                <FileDown className="h-3.5 w-3.5" /> PDF
+              </button>
+              <button type="button" onClick={() => setSelectedOrder(null)} className="text-xs underline">
+                إغلاق
+              </button>
+            </div>
           </div>
 
           {/* Complete Order Metadata */}
@@ -352,10 +418,10 @@ export function AdminOrdersTab({
                   type="number"
                   min={0}
                   max={selectedOrder.finalTotal}
-                  placeholder="المدفوع (0 للآجل)"
-                  value={paidAmount}
-                  onChange={(e) => setPaidAmount(Math.max(0, Number(e.target.value) || 0))}
-                  className="w-36 border border-[#D4D0C8] px-2.5 py-2 font-mono text-xs"
+                  placeholder="اتركه فارغاً للآجل"
+                  value={numInputValue(paidAmount)}
+                  onChange={(e) => setPaidAmount(Math.max(0, parseNumInput(e.target.value)))}
+                  className="w-40 border border-[#D4D0C8] px-2.5 py-2 font-mono text-xs"
                 />
                 <button
                   type="button"

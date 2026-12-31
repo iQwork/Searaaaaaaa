@@ -99,19 +99,20 @@ export function BranchPricingEditor({
         hideAllPrices: nextHideAll,
         updatedAt: serverTimestamp(),
       });
+      const viewLabel = branch.displayLabel?.trim() || 'واجهة مبيعات';
       await writeAuditLog({
         actorRole,
         action: 'toggle_branch_prices',
         targetCollection: 'branches',
         targetId: branch.slug,
-        summary: `${nextHideAll ? 'إخفاء' : 'إظهار'} الأسعار في واجهة الفرع: ${branch.name}`,
+        summary: `${nextHideAll ? 'إخفاء' : 'إظهار'} الأسعار في ${viewLabel}: ${branch.name}`,
         previousValue: String(branch.hideAllPrices),
         newValue: String(nextHideAll),
       });
       onNotify(
         nextHideAll
-          ? `تم إخفاء الأسعار في واجهة فرع "${branch.name}".`
-          : `تم تفعيل عرض الأسعار مباشرة في واجهة فرع "${branch.name}" (/branch/${branch.slug}).`
+          ? `تم إخفاء الأسعار في ${viewLabel} "${branch.name}".`
+          : `تم تفعيل عرض الأسعار مباشرة في ${viewLabel} "${branch.name}" (/branch/${branch.slug}).`
       );
       await onSaved();
     } catch (err) {
@@ -217,7 +218,7 @@ export function BranchPricingEditor({
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <p className="text-sm font-semibold">
-              عرض الأسعار في واجهة فرع: {branch.name}
+              عرض الأسعار في {branch.displayLabel?.trim() || 'واجهة مبيعات'}: {branch.name}
             </p>
             <p className={`mt-1 text-xs leading-relaxed ${subTextClass}`}>
               المنتجات مشتركة تلقائياً مع الكتالوج الرئيسي ولا حاجة لإعادة إضافتها — عدّل الأسعار الخاصة بهذا الفرع فقط.
@@ -318,7 +319,7 @@ export function BranchPricingEditor({
                       type="number"
                       min={0}
                       disabled={isReadOnlyForBranchOwner}
-                      placeholder="0"
+                      placeholder="سعر المتر"
                       value={row.meter}
                       onChange={(e) => {
                         const val = e.target.value;
@@ -338,7 +339,7 @@ export function BranchPricingEditor({
                       type="number"
                       min={0}
                       disabled={isReadOnlyForBranchOwner}
-                      placeholder="0"
+                      placeholder="سعر الكارتون"
                       value={row.carton}
                       onChange={(e) => {
                         const val = e.target.value;
@@ -355,7 +356,7 @@ export function BranchPricingEditor({
                       type="number"
                       min={0}
                       disabled={isReadOnlyForBranchOwner}
-                      placeholder="0"
+                      placeholder="سعر القطعة"
                       value={row.piece}
                       onChange={(e) => updateRow(p, { piece: e.target.value })}
                       className={`w-24 px-2 py-1.5 font-mono tabular-nums disabled:opacity-60 ${inputClass}`}
