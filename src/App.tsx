@@ -12,8 +12,10 @@ const BASE_PATH = (import.meta.env.BASE_URL || '/').replace(/\/+$/, '');
 function stripBase(fullPathname: string): string {
   const clean = fullPathname || '/';
   if (!BASE_PATH) return clean;
-  if (clean === BASE_PATH || clean === `${BASE_PATH}/`) return '/';
-  if (clean.startsWith(`${BASE_PATH}/`)) return clean.slice(BASE_PATH.length) || '/';
+  const lowerClean = clean.toLowerCase();
+  const lowerBase = BASE_PATH.toLowerCase();
+  if (lowerClean === lowerBase || lowerClean === `${lowerBase}/`) return '/';
+  if (lowerClean.startsWith(`${lowerBase}/`)) return clean.slice(BASE_PATH.length) || '/';
   return clean;
 }
 

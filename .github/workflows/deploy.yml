@@ -21,32 +21,40 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
       - name: Setup Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: '24'
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
 
-      - name: Install dependencies
+      - name: Verify Firebase config file
         shell: bash
         run: |
-          if [ -f bun.lock ] || [ -f bun.lockb ]; then
-            bun install --no-frozen-lockfile
-          else
-            npm install --legacy-peer-deps
+          if [ ! -f firebase-applet-config.json ]; then
+            echo "::error::Missing firebase-applet-config.json in repository root."
+            exit 1
           fi
 
-      - name: Build application for GitHub Pages
+      - name: Install dependencies and build for GitHub Pages
         shell: bash
         env:
           VITE_BASE: /${{ github.event.repository.name }}/
         run: |
           set -euo pipefail
-          npx vite build
+          if [ -f bun.lock ] || [ -f bun.lockb ]; then
+            bun install --no-frozen-lockfile
+            bun run build
+          else
+            npm install --legacy-peer-deps
+            npm run build
+          fi
           cp dist/index.html dist/404.html
           touch dist/.nojekyll
 
