@@ -7,41 +7,60 @@ import { RootOwnerVault } from './components/owner/RootOwnerVault';
 import { AdminDashboard } from './components/admin/AdminDashboard';
 import { BranchPortal } from './components/branch-portal/BranchPortal';
 
+const BASE_PATH = (import.meta.env.BASE_URL || '/').replace(/\/+$/, '');
+
+function stripBase(fullPathname: string): string {
+  const clean = fullPathname || '/';
+  if (!BASE_PATH) return clean;
+  if (clean === BASE_PATH || clean === `${BASE_PATH}/`) return '/';
+  if (clean.startsWith(`${BASE_PATH}/`)) return clean.slice(BASE_PATH.length) || '/';
+  return clean;
+}
+
+function withBase(routePath: string): string {
+  const normalized = routePath.startsWith('/') ? routePath : `/${routePath}`;
+  return `${BASE_PATH}${normalized}` || '/';
+}
+
 function RouterShell() {
-  const [pathname, setPathname] = useState<string>(() => window.location.pathname || '/');
+  const [pathname, setPathname] = useState<string>(() => stripBase(window.location.pathname));
 
   useEffect(() => {
-    const onPop = () => setPathname(window.location.pathname || '/');
+    const onPop = () => setPathname(stripBase(window.location.pathname));
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
   const navigate = useCallback((nextPath: string) => {
-    if (window.location.pathname !== nextPath) {
-      window.history.pushState({}, '', nextPath);
+    const cleanNext = nextPath.startsWith('/') ? nextPath : `/${nextPath}`;
+    const targetUrl = withBase(cleanNext);
+    if (window.location.pathname !== targetUrl) {
+      window.history.pushState({}, '', targetUrl);
     }
-    setPathname(nextPath);
+    setPathname(cleanNext);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
+  const normalizedPath = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+
   // 1. Secret Root Owner Vault (zero links from storefront or admin dashboard)
-  if (pathname === '/sys-root-vault') {
+  if (normalizedPath === '/sys-root-vault') {
     return <RootOwnerVault onNavigate={navigate} />;
   }
 
   // 2. Main Administrator Commercial Dashboard
-  if (pathname === '/admin') {
+  if (normalizedPath === '/admin') {
     return <AdminDashboard onNavigate={navigate} />;
   }
 
-  // 3. Branch Operator Orders Portal (zero prices, scoped to single branchId)
-  if (pathname === '/branch-portal') {
+  // 3. Branch Operator Orders Portal (scoped to single branchId)
+  if (normalizedPath === '/branch-portal') {
     return <BranchPortal onNavigate={navigate} />;
   }
 
   // 4. Independent Branch Storefront Link: /branch/:slug
-  if (pathname.startsWith('/branch/')) {
-    const slug = decodeURIComponent(pathname.replace('/branch/', '').split('/')[0] || '').trim();
+  if (normalizedPath.startsWith('/branch/')) {
+    const slug = decodeURIComponent(normalizedPath.replace('/branch/', '').split('/')[0] || '').trim();
     return <StorefrontView branchSlug={slug} onNavigate={navigate} />;
   }
 

@@ -19,7 +19,7 @@ import type {
   OrderStatus,
   OrderStatusHistoryRecord,
 } from '../../types/commerce';
-import { formatCurrencyAmount, formatDateTime, ORDER_STATUS_LABELS } from '../../utils/ceramic';
+import { buildAppUrl, formatCurrencyAmount, formatDateTime, ORDER_STATUS_LABELS } from '../../utils/ceramic';
 import { BranchQrCard } from '../common/CodeWidgets';
 import { BranchPricingEditor } from '../common/BranchPricingEditor';
 
@@ -238,7 +238,7 @@ export function BranchPortal({ onNavigate }: { onNavigate: (path: string) => voi
     );
   }
 
-  const branchUrl = branch ? `${window.location.origin}/branch/${branch.slug}` : '';
+  const branchUrl = branch ? buildAppUrl(`/branch/${branch.slug}`) : '';
   const stats = {
     total: orders.length,
     pending: orders.filter((o) => o.status === 'pending' || o.status === 'under_review').length,

@@ -9,9 +9,18 @@ interface SafeImageProps {
   fallbackLabel?: string;
 }
 
+function resolveBaseAssetUrl(url: string): string {
+  if (url.startsWith('/src/assets/images/')) {
+    const base = (import.meta.env.BASE_URL || '/').replace(/\/+$/, '');
+    return `${base}${url}`;
+  }
+  return url;
+}
+
 export function SafeImage({ src, alt, className = '', fallbackLabel }: SafeImageProps) {
   const [failed, setFailed] = useState(false);
-  const validSrc = sanitizeImageUrl(src);
+  const sanitized = sanitizeImageUrl(src);
+  const validSrc = sanitized ? resolveBaseAssetUrl(sanitized) : '';
 
   if (!validSrc || failed) {
     return (

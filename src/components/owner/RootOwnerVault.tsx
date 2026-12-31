@@ -24,7 +24,7 @@ import type {
   OrderRecord,
   PendingInviteRecord,
 } from '../../types/commerce';
-import { emailToInviteId, sanitizeDocId, sanitizeImageUrl } from '../../utils/ceramic';
+import { buildAppUrl, emailToInviteId, sanitizeDocId, sanitizeImageUrl } from '../../utils/ceramic';
 import { BranchQrCard } from '../common/CodeWidgets';
 import { BranchPricingEditor } from '../common/BranchPricingEditor';
 
@@ -481,7 +481,7 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
   };
 
   const copyPortalLink = async (path: string, label: string) => {
-    const full = `${window.location.origin}${path}`;
+    const full = buildAppUrl(path);
     try {
       await navigator.clipboard.writeText(full);
       setNotice(`تم نسخ رابط ${label}: ${full}`);
@@ -912,7 +912,7 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
               <h2 className="text-base font-semibold">الفروع المسجلة ({branches.length})</h2>
               <div className="space-y-3">
                 {branches.map((b) => {
-                  const fullUrl = `${window.location.origin}/branch/${b.slug}`;
+                  const fullUrl = buildAppUrl(`/branch/${b.slug}`);
                   const bOrders = allOrders.filter((o) => o.branchId === b.slug);
                   const confirmedCount = bOrders.filter((o) =>
                     ['approved', 'confirmed', 'preparing', 'ready', 'shipped'].includes(o.status)

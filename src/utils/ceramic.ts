@@ -268,3 +268,9 @@ export function emailToInviteId(email: string): string {
     .slice(0, 118);
   return `inv_${normalized}`;
 }
+
+export function buildAppUrl(routePath: string): string {
+  const base = (import.meta.env.BASE_URL || '/').replace(/\/+$/, '');
+  const normalized = routePath.startsWith('/') ? routePath : `/${routePath}`;
+  return `${window.location.origin}${base}${normalized}`;
+}

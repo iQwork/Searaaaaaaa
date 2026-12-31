@@ -15,6 +15,7 @@ import type {
   SystemSettingsRecord,
 } from '../../types/commerce';
 import {
+  buildAppUrl,
   formatDateTime,
   formatIQD,
   IRAQI_GOVERNORATES,
@@ -554,7 +555,7 @@ export function AdminOperationsTab({
 
         {qrBranch && (
           <div className="flex flex-col items-center">
-            <BranchQrCard branchName={qrBranch.name} url={`${window.location.origin}/branch/${qrBranch.slug}`} />
+            <BranchQrCard branchName={qrBranch.name} url={buildAppUrl(`/branch/${qrBranch.slug}`)} />
             <button type="button" onClick={() => setQrBranch(null)} className="mt-2 text-xs underline">
               إغلاق
             </button>
