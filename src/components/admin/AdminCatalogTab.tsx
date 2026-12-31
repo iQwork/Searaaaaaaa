@@ -16,7 +16,9 @@ import type {
   ProductPricingRecord,
   ProductRecord,
   SaleUnit,
+  WarehouseRecord,
 } from '../../types/commerce';
+import { adjustInventoryWithLedger } from '../../services/firestoreService';
 import {
   formatDate,
   formatIQD,
@@ -33,6 +35,7 @@ interface Props {
   pricingMap: Record<string, ProductPricingRecord>;
   costsMap: Record<string, ProductCostRecord>;
   inventory?: InventoryRecord[];
+  warehouses?: WarehouseRecord[];
   actorRole: 'root_owner' | 'main_admin';
   onRefresh: () => Promise<void>;
   onNotify: (msg: string) => void;
@@ -46,12 +49,17 @@ export function AdminCatalogTab({
   pricingMap,
   costsMap,
   inventory = [],
+  warehouses = [],
   actorRole,
   onRefresh,
   onNotify,
 }: Props) {
   const [sub, setSub] = useState<'products' | 'categories'>('products');
   const [barcodeProduct, setBarcodeProduct] = useState<ProductRecord | null>(null);
+  const [quickStockProductId, setQuickStockProductId] = useState<string | null>(null);
+  const [quickStockCartons, setQuickStockCartons] = useState<number>(20);
+  const [quickStockWhId, setQuickStockWhId] = useState<string>(warehouses[0]?.id || 'main_warehouse');
+  const [quickStockBusy, setQuickStockBusy] = useState(false);
 
   // Category form (create & edit)
   const [editingCatId, setEditingCatId] = useState<string | null>(null);
@@ -85,6 +93,8 @@ export function AdminCatalogTab({
   const [pCartonPrice, setPCartonPrice] = useState(36000);
   const [pCostCarton, setPCostCarton] = useState(24000);
   const [pShipCarton, setPShipCarton] = useState(1500);
+  const [pOpeningStock, setPOpeningStock] = useState(0);
+  const [pOpeningWhId, setPOpeningWhId] = useState(warehouses[0]?.id || 'main_warehouse');
 
   const inventoryByProduct = useMemo(() => {
     const map: Record<string, { cartons: number; sqm: number }> = {};
@@ -136,6 +146,7 @@ export function AdminCatalogTab({
     setPCartonPrice(36000);
     setPCostCarton(24000);
     setPShipCarton(1500);
+    setPOpeningStock(0);
   };
 
   const handleEditCategory = (c: CategoryRecord) => {
@@ -339,19 +350,69 @@ export function AdminCatalogTab({
         updatedAt: serverTimestamp(),
       });
 
+      // If creating a new product with opening stock > 0, record it atomically in the ledger!
+      if (!editingId && pOpeningStock > 0) {
+        const whId = pOpeningWhId || warehouses[0]?.id || 'main_warehouse';
+        await adjustInventoryWithLedger({
+          productId: id,
+          warehouseId: whId,
+          sqmPerCarton: sqmVal,
+          piecesPerCarton: piecesVal,
+          type: 'opening',
+          cartonsDelta: Math.abs(Math.round(pOpeningStock)),
+          note: `رصيد افتتاحي عند إضافة المنتج ${pName.trim()}`,
+          actorRole,
+        });
+      }
+
       await writeAuditLog({
         actorRole,
         action: editingId ? 'update_product' : 'create_product',
         targetCollection: 'products',
         targetId: id,
-        summary: `${editingId ? 'تعديل' : 'إضافة'} المنتج: ${pName} (${cleanSku})`,
+        summary: `${editingId ? 'تعديل' : 'إضافة'} المنتج: ${pName} (${cleanSku})${!editingId && pOpeningStock > 0 ? ` — مخزون افتتاحي: ${pOpeningStock} ك` : ''}`,
       });
 
       resetProductForm();
-      onNotify(editingId ? 'تم تحديث بيانات المنتج والأسعار والتكاليف.' : 'تمت إضافة المنتج وحفظ الأسعار والتكاليف بشكل منفصل.');
+      onNotify(
+        editingId
+          ? 'تم تحديث بيانات المنتج والأسعار والتكاليف.'
+          : pOpeningStock > 0
+          ? `تمت إضافة المنتج مع ${pOpeningStock} كارتون رصيد افتتاحي في المخزون.`
+          : 'تمت إضافة المنتج وحفظ الأسعار والتكاليف بشكل منفصل.'
+      );
       await onRefresh();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'فشل حفظ المنتج.');
+    }
+  };
+
+  const handleQuickAddStock = async (p: ProductRecord, direction: 1 | -1) => {
+    setQuickStockBusy(true);
+    try {
+      const whId = quickStockWhId || warehouses[0]?.id || 'main_warehouse';
+      const qty = Math.max(1, Math.round(quickStockCartons || 0));
+      await adjustInventoryWithLedger({
+        productId: p.id,
+        warehouseId: whId,
+        sqmPerCarton: p.sqmPerCarton,
+        piecesPerCarton: p.piecesPerCarton,
+        type: direction > 0 ? 'purchase_in' : 'adjustment_out',
+        cartonsDelta: direction * qty,
+        note: direction > 0 ? `إضافة مخزون سريعة للمنتج ${p.name}` : `خصم مخزون سريع للمنتج ${p.name}`,
+        actorRole,
+      });
+      onNotify(
+        direction > 0
+          ? `تمت إضافة ${qty} كارتون إلى مخزون "${p.name}".`
+          : `تم خصم ${qty} كارتون من مخزون "${p.name}".`
+      );
+      setQuickStockProductId(null);
+      await onRefresh();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'فشل تعديل المخزون.');
+    } finally {
+      setQuickStockBusy(false);
     }
   };
 
@@ -600,6 +661,38 @@ export function AdminCatalogTab({
               </div>
             </div>
 
+            {!editingId && (
+              <div className="grid grid-cols-1 gap-3 border border-[#D4D0C8] bg-[#FAF9F6] p-4 sm:grid-cols-3">
+                <div className="sm:col-span-1">
+                  <label className="mb-1 block text-xs font-semibold text-[#171717]">رصيد المخزون الافتتاحي (كارتون)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={pOpeningStock}
+                    onChange={(e) => setPOpeningStock(Math.max(0, Number(e.target.value) || 0))}
+                    placeholder="0"
+                    className="w-full border border-[#D4D0C8] bg-white px-3 py-2 font-mono text-sm"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block text-xs font-semibold text-[#171717]">المستودع</label>
+                  <select
+                    value={pOpeningWhId || warehouses[0]?.id || 'main_warehouse'}
+                    onChange={(e) => setPOpeningWhId(e.target.value)}
+                    className="w-full border border-[#D4D0C8] bg-white px-3 py-2 text-sm"
+                  >
+                    {warehouses.length === 0 ? (
+                      <option value="main_warehouse">المستودع الرئيسي</option>
+                    ) : (
+                      warehouses.map((w) => (
+                        <option key={w.id} value={w.id}>{w.name}</option>
+                      ))
+                    )}
+                  </select>
+                </div>
+              </div>
+            )}
+
             <button type="submit" className="bg-[#1E1D1B] px-8 py-2.5 text-sm font-medium text-white hover:bg-[#35332E]">
               {editingId ? 'تحديث المنتج' : 'حفظ المنتج'}
             </button>
@@ -612,6 +705,7 @@ export function AdminCatalogTab({
                 productName={barcodeProduct.name}
                 dimensions={barcodeProduct.dimensions}
                 sku={barcodeProduct.sku}
+                productId={barcodeProduct.id}
               />
               <button type="button" onClick={() => setBarcodeProduct(null)} className="mt-3 text-xs underline">
                 إغلاق
@@ -641,7 +735,8 @@ export function AdminCatalogTab({
                   const ct = costsMap[p.id];
                   const inv = inventoryByProduct[p.id] || { cartons: 0, sqm: 0 };
                   return (
-                    <tr key={p.id}>
+                    <React.Fragment key={p.id}>
+                    <tr>
                       <td className="p-2.5">
                         <SafeImage src={p.imageUrls[0]} alt={p.name} className="h-12 w-14 object-cover bg-[#ECEAE4]" />
                       </td>
@@ -659,6 +754,17 @@ export function AdminCatalogTab({
                       <td className="p-3 font-mono tabular-nums">
                         <div>{inv.cartons} كارتون</div>
                         <div className="text-[11px] text-[#6B6760]">{inv.sqm.toFixed(2)} م²</div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setQuickStockProductId(quickStockProductId === p.id ? null : p.id);
+                            setQuickStockWhId(warehouses[0]?.id || 'main_warehouse');
+                            setQuickStockCartons(20);
+                          }}
+                          className="mt-1 border border-[#1E1D1B] px-2 py-0.5 font-sans text-[10px] font-medium hover:bg-[#1E1D1B] hover:text-white"
+                        >
+                          + / - مخزون
+                        </button>
                       </td>
                       <td className="p-3 font-mono tabular-nums">
                         <div>{pr ? formatIQD(pr.pricePerMeter) : '—'} / م²</div>
@@ -676,7 +782,7 @@ export function AdminCatalogTab({
                           <button type="button" onClick={() => handleEditProduct(p)} className="border border-[#D4D0C8] px-2 py-1 hover:bg-[#F7F6F3]">
                             تعديل
                           </button>
-                          <button type="button" onClick={() => setBarcodeProduct(p)} title="باركود" className="border border-[#D4D0C8] p-1 hover:bg-[#F7F6F3]">
+                          <button type="button" onClick={() => setBarcodeProduct(p)} title="باركود و QR" className="border border-[#D4D0C8] p-1 hover:bg-[#F7F6F3]">
                             <Printer className="h-3.5 w-3.5" />
                           </button>
                           <button type="button" onClick={() => toggleProductPublish(p)} title="إخفاء/إظهار" className="border border-[#D4D0C8] p-1 hover:bg-[#F7F6F3]">
@@ -688,6 +794,60 @@ export function AdminCatalogTab({
                         </div>
                       </td>
                     </tr>
+                    {quickStockProductId === p.id && (
+                      <tr className="bg-[#FAF9F6]">
+                        <td colSpan={10} className="p-3">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span className="font-semibold">تعديل سريع لمخزون «{p.name}»:</span>
+                            <select
+                              value={quickStockWhId}
+                              onChange={(e) => setQuickStockWhId(e.target.value)}
+                              className="border border-[#D4D0C8] bg-white px-2.5 py-1.5"
+                            >
+                              {warehouses.length === 0 ? (
+                                <option value="main_warehouse">المستودع الرئيسي</option>
+                              ) : (
+                                warehouses.map((w) => (
+                                  <option key={w.id} value={w.id}>{w.name}</option>
+                                ))
+                              )}
+                            </select>
+                            <input
+                              type="number"
+                              min={1}
+                              value={quickStockCartons}
+                              onChange={(e) => setQuickStockCartons(Math.max(1, Number(e.target.value) || 1))}
+                              className="w-24 border border-[#D4D0C8] bg-white px-2.5 py-1.5 font-mono"
+                            />
+                            <span className="text-[#6B6760]">كارتون</span>
+                            <button
+                              type="button"
+                              disabled={quickStockBusy}
+                              onClick={() => void handleQuickAddStock(p, 1)}
+                              className="bg-emerald-800 px-3 py-1.5 font-medium text-white disabled:opacity-50"
+                            >
+                              + إضافة للمخزون
+                            </button>
+                            <button
+                              type="button"
+                              disabled={quickStockBusy}
+                              onClick={() => void handleQuickAddStock(p, -1)}
+                              className="border border-red-300 bg-white px-3 py-1.5 font-medium text-red-700 disabled:opacity-50"
+                            >
+                              - خصم
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setQuickStockProductId(null)}
+                              className="mr-auto text-[#6B6760] underline"
+                            >
+                              إلغاء
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
                   );
                 })}
               </tbody>

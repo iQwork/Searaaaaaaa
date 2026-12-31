@@ -127,12 +127,61 @@ export function AdminOperationsTab({
   const [discType, setDiscType] = useState<'percent' | 'fixed'>('percent');
   const [discVal, setDiscVal] = useState(10);
 
-  // Settings draft
+  // Settings draft with dirty protection so live onSnapshot never wipes unsaved edits
   const [sDraft, setSDraft] = useState<SystemSettingsRecord>(settings);
+  const [settingsDirty, setSettingsDirty] = useState(false);
+  const [liveToggleBusy, setLiveToggleBusy] = useState<string | null>(null);
 
   useEffect(() => {
-    setSDraft(settings);
-  }, [settings]);
+    if (!settingsDirty) {
+      setSDraft(settings);
+    }
+  }, [settings, settingsDirty]);
+
+  const updateDraft = (updater: (d: SystemSettingsRecord) => SystemSettingsRecord) => {
+    setSettingsDirty(true);
+    setSDraft(updater);
+  };
+
+  const handleInstantToggle = async (
+    key:
+      | 'showMainStorePrices'
+      | 'showProducts'
+      | 'adsEnabled'
+      | 'ordersEnabled'
+      | 'allowWhatsAppWhenPricesShown',
+    nextVal: boolean,
+    label: string
+  ) => {
+    if (key === 'showMainStorePrices' && !canTogglePrices) {
+      onNotify('ليس لديك صلاحية إظهار أو إخفاء الأسعار في المتجر الرئيسي.');
+      return;
+    }
+    setLiveToggleBusy(key);
+    try {
+      setSDraft((d) => ({ ...d, [key]: nextVal }));
+      await setDoc(
+        doc(db, 'systemSettings', 'global'),
+        { [key]: nextVal, updatedAt: serverTimestamp() },
+        { merge: true }
+      );
+      await writeAuditLog({
+        actorRole,
+        action: 'instant_toggle_setting',
+        targetCollection: 'systemSettings',
+        targetId: 'global',
+        summary: `تغيير فوري لإعداد «${label}» إلى: ${nextVal ? 'مفعّل' : 'معطّل'}`,
+        previousValue: `${key}=${String(settings[key])}`,
+        newValue: `${key}=${String(nextVal)}`,
+      });
+      onNotify(`تم تحديث «${label}» فوراً بدون إعادة تحميل (${nextVal ? 'مفعّل' : 'معطّل'}).`);
+    } catch (err) {
+      setSDraft((d) => ({ ...d, [key]: settings[key] }));
+      onNotify(err instanceof Error ? err.message : 'تعذر حفظ التغيير الفوري.');
+    } finally {
+      setLiveToggleBusy(null);
+    }
+  };
 
   const filteredCustomers = useMemo(() => {
     const q = custSearch.trim().toLowerCase();
@@ -459,6 +508,11 @@ export function AdminOperationsTab({
       onNotify('رابط الشعار غير صالح. استخدم رابط http/https مباشر.');
       return;
     }
+    const cleanHeroImg = sanitizeImageUrl(sDraft.heroImageUrl);
+    if (sDraft.heroImageUrl?.trim() && !cleanHeroImg) {
+      onNotify('رابط صورة الواجهة الرئيسية غير صالح. استخدم رابط http/https مباشر.');
+      return;
+    }
     const cleanMap = sanitizeImageUrl(sDraft.mapUrl);
     const cleanIg = sanitizeImageUrl(sDraft.instagramUrl);
     const cleanFb = sanitizeImageUrl(sDraft.facebookUrl);
@@ -472,10 +526,20 @@ export function AdminOperationsTab({
       whatsappNumber: sDraft.whatsappNumber.trim() || '07737734961',
       phone: (sDraft.phone || '').trim(),
       address: (sDraft.address || '').trim(),
+      workingHours: (sDraft.workingHours || '').trim().slice(0, 160),
       mapUrl: cleanMap,
       instagramUrl: cleanIg,
       facebookUrl: cleanFb,
       currency: (sDraft.currency || 'IQD').trim().slice(0, 10),
+      heroTitle: (sDraft.heroTitle || '').trim().slice(0, 160),
+      heroSubtitle: (sDraft.heroSubtitle || '').trim().slice(0, 320),
+      heroImageUrl: cleanHeroImg,
+      heroCtaText: (sDraft.heroCtaText || '').trim().slice(0, 60),
+      deliveryFee: Math.max(0, Number(sDraft.deliveryFee) || 0),
+      freeDeliveryThreshold: Math.max(0, Number(sDraft.freeDeliveryThreshold) || 0),
+      taxPercent: Math.min(100, Math.max(0, Number(sDraft.taxPercent) || 0)),
+      lowStockThreshold: Math.max(0, Math.round(Number(sDraft.lowStockThreshold) || 0)),
+      invoiceFooterNote: (sDraft.invoiceFooterNote || '').trim().slice(0, 400),
       deliveryPolicy: (sDraft.deliveryPolicy || '').trim(),
       returnPolicy: (sDraft.returnPolicy || '').trim(),
       exchangePolicy: (sDraft.exchangePolicy || '').trim(),
@@ -483,21 +547,23 @@ export function AdminOperationsTab({
       showProducts: sDraft.showProducts,
       adsEnabled: sDraft.adsEnabled !== false,
       ordersEnabled: sDraft.ordersEnabled,
+      allowWhatsAppWhenPricesShown: sDraft.allowWhatsAppWhenPricesShown !== false,
       updatedAt: serverTimestamp(),
     };
 
     try {
       await setDoc(doc(db, 'systemSettings', 'global'), payload, { merge: true });
+      setSettingsDirty(false);
       await writeAuditLog({
         actorRole,
         action: 'update_settings',
         targetCollection: 'systemSettings',
         targetId: 'global',
-        summary: `تحديث إعدادات المتجر (الأسعار: ${payload.showMainStorePrices ? 'ظاهرة' : 'واتساب'}، المنتجات: ${payload.showProducts ? 'ظاهرة' : 'مخفية'}، الإعلانات: ${payload.adsEnabled ? 'مفعّلة' : 'موقوفة'}، الطلبات: ${payload.ordersEnabled ? 'مفعّلة' : 'موقوفة'})`,
+        summary: `تحديث إعدادات المتجر الشاملة (الأسعار: ${payload.showMainStorePrices ? 'ظاهرة' : 'واتساب'}، المنتجات: ${payload.showProducts ? 'ظاهرة' : 'مخفية'}، الإعلانات: ${payload.adsEnabled ? 'مفعّلة' : 'موقوفة'}، الطلبات: ${payload.ordersEnabled ? 'مفعّلة' : 'موقوفة'})`,
         previousValue: `prices=${settings.showMainStorePrices},products=${settings.showProducts},ads=${settings.adsEnabled !== false},orders=${settings.ordersEnabled}`,
         newValue: `prices=${payload.showMainStorePrices},products=${payload.showProducts},ads=${payload.adsEnabled},orders=${payload.ordersEnabled}`,
       });
-      onNotify('تم حفظ إعدادات المتجر بنجاح وتطبيقها مباشرة على المتجر الرئيسي.');
+      onNotify('تم حفظ جميع الإعدادات وتطبيقها فوراً على المتجر والفواتير بدون إعادة تحميل.');
       await onRefresh();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'فشل حفظ إعدادات المتجر.');
@@ -1072,184 +1138,356 @@ export function AdminOperationsTab({
     );
   }
 
-  // Global Store Settings (Complete Section 19 Controls)
+  // Global Store Settings (Live Instant Switches + Full Storefront/Invoice/Stock Config)
   const previewLogoUrl = sanitizeImageUrl(sDraft.logoUrl);
+  const previewHeroUrl = sanitizeImageUrl(sDraft.heroImageUrl);
   const safeAccent = sanitizeHexColor(sDraft.accentColor, '#1E1D1B');
 
   return (
-    <form onSubmit={handleSaveSettings} className="max-w-4xl space-y-6 border border-[#E2DFD9] bg-white p-6">
-      <h3 className="font-display text-2xl font-bold">إعدادات المتجر الرئيسية</h3>
-
-      {/* Operational Switches */}
-      <div className="space-y-3 border border-[#1E1D1B] bg-[#FAF9F6] p-4">
-        <p className="text-xs font-semibold text-[#1E1D1B]">مفاتيح التشغيل المركزية</p>
-
-        <label className="flex cursor-pointer items-center justify-between gap-4 border-b border-[#E2DFD9] pb-3">
+    <form onSubmit={handleSaveSettings} className="max-w-5xl space-y-6">
+      {/* Live Instant Operational Switches */}
+      <div className="rounded-xl border border-[#1E1D1B]/15 bg-white p-6 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#ECEAE4] pb-4">
           <div>
-            <p className="text-sm font-semibold">إظهار الأسعار في المتجر الرئيسي (Show Main Store Prices)</p>
-            <p className="mt-0.5 text-xs text-[#6B6760]">
-              عند تعطيل هذا الخيار: تختفي الأسعار والسلة من المتجر الرئيسي تماماً، وعند ضغط العميل على أي منتج يُوجَّه مباشرةً إلى واتساب المعرض ({sDraft.whatsappNumber || '07737734961'}).
+            <h3 className="font-display text-2xl font-bold">إعدادات المتجر الرئيسية</h3>
+            <p className="mt-1 text-xs text-[#6B6760]">
+              المفاتيح التالية تُحفظ وتُطبّق فوراً على جميع شاشات العملاء بدون إعادة تحميل (Refresh).
             </p>
           </div>
-          <input
-            type="checkbox"
-            disabled={!canTogglePrices}
-            checked={sDraft.showMainStorePrices}
-            onChange={(e) => setSDraft((d) => ({ ...d, showMainStorePrices: e.target.checked }))}
-            className="h-5 w-5 shrink-0 accent-[#1E1D1B]"
-          />
-        </label>
+          {settingsDirty && (
+            <span className="rounded-lg bg-amber-50 px-3 py-1 text-xs font-medium text-amber-800">
+              تعديلات نصية غير محفوظة — اضغط حفظ بالأسفل
+            </span>
+          )}
+        </div>
 
-        <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-3">
-          <label className="flex cursor-pointer items-center justify-between gap-2 border border-[#E2DFD9] bg-white p-3">
-            <span className="text-xs font-medium">إظهار المنتجات للعملاء</span>
-            <input
-              type="checkbox"
-              checked={sDraft.showProducts}
-              onChange={(e) => setSDraft((d) => ({ ...d, showProducts: e.target.checked }))}
-              className="h-4 w-4 accent-[#1E1D1B]"
-            />
-          </label>
+        <div className="mt-5 space-y-3">
+          <div className="flex items-center justify-between gap-4 rounded-xl border border-[#E2DFD9] bg-[#FAF9F6] p-4">
+            <div>
+              <p className="text-sm font-semibold">إظهار الأسعار في المتجر الرئيسي</p>
+              <p className="mt-0.5 text-xs text-[#6B6760]">
+                عند الإيقاف تختفي الأسعار والسلة فوراً من المتجر الرئيسي وتُقطع اشتراكات الأسعار أمنياً، ويتحوّل كل منتج للاستفسار عبر واتساب ({sDraft.whatsappNumber || '07737734961'}).
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={settings.showMainStorePrices}
+              disabled={!canTogglePrices || liveToggleBusy === 'showMainStorePrices'}
+              onClick={() =>
+                void handleInstantToggle(
+                  'showMainStorePrices',
+                  !settings.showMainStorePrices,
+                  'إظهار الأسعار في المتجر الرئيسي'
+                )
+              }
+              className={`relative h-7 w-12 shrink-0 rounded-full transition-colors disabled:opacity-50 ${
+                settings.showMainStorePrices ? 'bg-emerald-600' : 'bg-[#C9C4BB]'
+              }`}
+            >
+              <span
+                className={`absolute top-1 h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                  settings.showMainStorePrices ? 'right-6' : 'right-1'
+                }`}
+              />
+            </button>
+          </div>
 
-          <label className="flex cursor-pointer items-center justify-between gap-2 border border-[#E2DFD9] bg-white p-3">
-            <span className="text-xs font-medium">تفعيل عرض الإعلانات</span>
-            <input
-              type="checkbox"
-              checked={sDraft.adsEnabled !== false}
-              onChange={(e) => setSDraft((d) => ({ ...d, adsEnabled: e.target.checked }))}
-              className="h-4 w-4 accent-[#1E1D1B]"
-            />
-          </label>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {[
+              { key: 'showProducts' as const, label: 'إظهار المنتجات', value: settings.showProducts },
+              { key: 'ordersEnabled' as const, label: 'استقبال الطلبات', value: settings.ordersEnabled },
+              { key: 'adsEnabled' as const, label: 'عرض الإعلانات', value: settings.adsEnabled !== false },
+              {
+                key: 'allowWhatsAppWhenPricesShown' as const,
+                label: 'زر واتساب بجانب السلة',
+                value: settings.allowWhatsAppWhenPricesShown !== false,
+              },
+            ].map((sw) => (
+              <div
+                key={sw.key}
+                className="flex items-center justify-between gap-2 rounded-xl border border-[#E2DFD9] bg-[#FAF9F6] p-3.5"
+              >
+                <span className="text-xs font-medium text-[#171717]">{sw.label}</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={sw.value}
+                  disabled={liveToggleBusy === sw.key}
+                  onClick={() => void handleInstantToggle(sw.key, !sw.value, sw.label)}
+                  className={`relative h-6 w-11 shrink-0 rounded-full transition-colors disabled:opacity-50 ${
+                    sw.value ? 'bg-[#1E1D1B]' : 'bg-[#C9C4BB]'
+                  }`}
+                >
+                  <span
+                    className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                      sw.value ? 'right-5' : 'right-0.5'
+                    }`}
+                  />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
 
-          <label className="flex cursor-pointer items-center justify-between gap-2 border border-[#E2DFD9] bg-white p-3">
-            <span className="text-xs font-medium">تفعيل استقبال الطلبات</span>
+      {/* Hero Banner Live Settings */}
+      <div className="space-y-4 rounded-xl border border-[#E2DFD9] bg-white p-6 shadow-sm">
+        <h4 className="text-sm font-semibold text-[#171717]">إعدادات الواجهة الأمامية (Hero Banner)</h4>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div>
+            <label className="mb-1 block text-xs font-medium">العنوان الرئيسي الكبير</label>
             <input
-              type="checkbox"
-              checked={sDraft.ordersEnabled}
-              onChange={(e) => setSDraft((d) => ({ ...d, ordersEnabled: e.target.checked }))}
-              className="h-4 w-4 accent-[#1E1D1B]"
+              value={sDraft.heroTitle || ''}
+              onChange={(e) => updateDraft((d) => ({ ...d, heroTitle: e.target.value }))}
+              placeholder="فخامة الحجر والبورسلان في مساحة معمارية واحدة"
+              className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 text-sm"
             />
-          </label>
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium">نص الزر الرئيسي (CTA)</label>
+            <input
+              value={sDraft.heroCtaText || ''}
+              onChange={(e) => updateDraft((d) => ({ ...d, heroCtaText: e.target.value }))}
+              placeholder="تصفح المجموعات"
+              className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 text-sm"
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="mb-1 block text-xs font-medium">الوصف التعريفي أسفل العنوان</label>
+            <input
+              value={sDraft.heroSubtitle || ''}
+              onChange={(e) => updateDraft((d) => ({ ...d, heroSubtitle: e.target.value }))}
+              placeholder="نخبة السيراميك والبورسلان الإيطالي والإسباني للمشاريع السكنية والتجارية."
+              className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 text-sm"
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="mb-1 block text-xs font-medium">رابط صورة الواجهة الرئيسية (URL اختياري)</label>
+            <input
+              value={sDraft.heroImageUrl || ''}
+              onChange={(e) => updateDraft((d) => ({ ...d, heroImageUrl: e.target.value }))}
+              dir="ltr"
+              placeholder="https://example.com/showroom-hero.jpg"
+              className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 text-sm"
+            />
+            {previewHeroUrl && (
+              <div className="mt-2 overflow-hidden rounded-lg border border-[#E2DFD9]">
+                <SafeImage src={previewHeroUrl} alt="معاينة الواجهة" className="h-28 w-full object-cover" />
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
       {/* Brand Identity & Logo */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <div>
-          <label className="mb-1 block text-xs font-medium">اسم المعرض</label>
-          <input value={sDraft.storeName} onChange={(e) => setSDraft((d) => ({ ...d, storeName: e.target.value }))} className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
-        </div>
-        <div>
-          <label className="mb-1 block text-xs font-medium">الشعار الفرعي (Tagline)</label>
-          <input value={sDraft.storeTagline || ''} onChange={(e) => setSDraft((d) => ({ ...d, storeTagline: e.target.value }))} className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
-        </div>
-        <div>
-          <label className="mb-1 block text-xs font-medium">رابط الشعار (URL فقط — بدون Firebase Storage)</label>
-          <input value={sDraft.logoUrl || ''} onChange={(e) => setSDraft((d) => ({ ...d, logoUrl: e.target.value }))} dir="ltr" placeholder="https://example.com/logo.png" className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
-          {previewLogoUrl && (
-            <div className="mt-2 inline-flex items-center gap-2 border border-[#E2DFD9] bg-[#FAF9F6] p-2">
-              <SafeImage src={previewLogoUrl} alt="معاينة الشعار" className="h-10 w-10 object-contain" />
-              <span className="text-[11px] text-[#6B6760]">معاينة الشعار</span>
+      <div className="space-y-4 rounded-xl border border-[#E2DFD9] bg-white p-6 shadow-sm">
+        <h4 className="text-sm font-semibold text-[#171717]">الهوية والتواصل</h4>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div>
+            <label className="mb-1 block text-xs font-medium">اسم المعرض</label>
+            <input value={sDraft.storeName} onChange={(e) => updateDraft((d) => ({ ...d, storeName: e.target.value }))} className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 text-sm" />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium">الشعار الفرعي (Tagline)</label>
+            <input value={sDraft.storeTagline || ''} onChange={(e) => updateDraft((d) => ({ ...d, storeTagline: e.target.value }))} className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 text-sm" />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium">رابط الشعار (URL فقط)</label>
+            <input value={sDraft.logoUrl || ''} onChange={(e) => updateDraft((d) => ({ ...d, logoUrl: e.target.value }))} dir="ltr" placeholder="https://example.com/logo.png" className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 text-sm" />
+            {previewLogoUrl && (
+              <div className="mt-2 inline-flex items-center gap-2 rounded-lg border border-[#E2DFD9] bg-[#FAF9F6] p-2">
+                <SafeImage src={previewLogoUrl} alt="معاينة الشعار" className="h-10 w-10 object-contain" />
+                <span className="text-[11px] text-[#6B6760]">معاينة الشعار</span>
+              </div>
+            )}
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium">لون الهوية الأساسي (Accent Color)</label>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="color"
+                value={safeAccent}
+                onChange={(e) => updateDraft((d) => ({ ...d, accentColor: e.target.value }))}
+                className="h-9 w-12 cursor-pointer rounded border border-[#D4D0C8] bg-white p-0.5"
+              />
+              <input
+                value={sDraft.accentColor || '#1E1D1B'}
+                onChange={(e) => updateDraft((d) => ({ ...d, accentColor: e.target.value }))}
+                dir="ltr"
+                className="w-28 rounded-lg border border-[#D4D0C8] px-2.5 py-2 font-mono text-xs"
+              />
+              <div className="flex flex-wrap gap-1">
+                {ACCENT_PRESETS.map((preset) => (
+                  <button
+                    key={preset.hex}
+                    type="button"
+                    title={preset.label}
+                    onClick={() => updateDraft((d) => ({ ...d, accentColor: preset.hex }))}
+                    className="rounded border border-[#D4D0C8] px-2 py-1 text-[10px] hover:bg-[#FAF9F6]"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
             </div>
-          )}
+          </div>
         </div>
-        <div>
-          <label className="mb-1 block text-xs font-medium">لون الهوية الأساسي (Accent Color)</label>
-          <div className="flex items-center gap-2">
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <div>
+            <label className="mb-1 block text-xs font-medium">رقم واتساب الاستفسار</label>
+            <input value={sDraft.whatsappNumber} onChange={(e) => updateDraft((d) => ({ ...d, whatsappNumber: e.target.value }))} dir="ltr" className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium">رقم الهاتف</label>
+            <input value={sDraft.phone || ''} onChange={(e) => updateDraft((d) => ({ ...d, phone: e.target.value }))} dir="ltr" className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium">العملة</label>
+            <select
+              value={sDraft.currency || 'IQD'}
+              onChange={(e) => updateDraft((d) => ({ ...d, currency: e.target.value }))}
+              className="w-full rounded-lg border border-[#D4D0C8] bg-white px-3 py-2 text-sm"
+            >
+              <option value="IQD">دينار عراقي (IQD)</option>
+              <option value="USD">دولار أمريكي (USD)</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div>
+            <label className="mb-1 block text-xs font-medium">العنوان النصي</label>
+            <input value={sDraft.address || ''} onChange={(e) => updateDraft((d) => ({ ...d, address: e.target.value }))} className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 text-sm" />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium">أوقات العمل</label>
             <input
-              type="color"
-              value={safeAccent}
-              onChange={(e) => setSDraft((d) => ({ ...d, accentColor: e.target.value }))}
-              className="h-9 w-12 cursor-pointer border border-[#D4D0C8] bg-white p-0.5"
+              value={sDraft.workingHours || ''}
+              onChange={(e) => updateDraft((d) => ({ ...d, workingHours: e.target.value }))}
+              placeholder="السبت – الخميس · 9:00 صباحاً – 8:00 مساءً"
+              className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 text-sm"
             />
-            <input
-              value={sDraft.accentColor || '#1E1D1B'}
-              onChange={(e) => setSDraft((d) => ({ ...d, accentColor: e.target.value }))}
-              dir="ltr"
-              className="w-28 border border-[#D4D0C8] px-2.5 py-2 font-mono text-xs"
-            />
-            <div className="flex flex-wrap gap-1">
-              {ACCENT_PRESETS.map((preset) => (
-                <button
-                  key={preset.hex}
-                  type="button"
-                  title={preset.label}
-                  onClick={() => setSDraft((d) => ({ ...d, accentColor: preset.hex }))}
-                  className="border border-[#D4D0C8] px-2 py-1 text-[10px] hover:bg-[#FAF9F6]"
-                >
-                  {preset.label}
-                </button>
-              ))}
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium">رابط الموقع الجغرافي (Google Maps URL)</label>
+            <input value={sDraft.mapUrl || ''} onChange={(e) => updateDraft((d) => ({ ...d, mapUrl: e.target.value }))} dir="ltr" placeholder="https://maps.google.com/..." className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 text-sm" />
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="mb-1 block text-xs font-medium">إنستغرام</label>
+              <input value={sDraft.instagramUrl || ''} onChange={(e) => updateDraft((d) => ({ ...d, instagramUrl: e.target.value }))} dir="ltr" placeholder="https://instagram.com/..." className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 text-sm" />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium">فيسبوك</label>
+              <input value={sDraft.facebookUrl || ''} onChange={(e) => updateDraft((d) => ({ ...d, facebookUrl: e.target.value }))} dir="ltr" placeholder="https://facebook.com/..." className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 text-sm" />
             </div>
           </div>
         </div>
       </div>
 
-      {/* Contact, Currency & Social Links */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-        <div>
-          <label className="mb-1 block text-xs font-medium">رقم واتساب الاستفسار</label>
-          <input value={sDraft.whatsappNumber} onChange={(e) => setSDraft((d) => ({ ...d, whatsappNumber: e.target.value }))} dir="ltr" className="w-full border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
+      {/* Delivery, Accounting, Stock Threshold & Invoices */}
+      <div className="space-y-4 rounded-xl border border-[#E2DFD9] bg-white p-6 shadow-sm">
+        <h4 className="text-sm font-semibold text-[#171717]">إعدادات التوصيل والفواتير والمخزون</h4>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div>
+            <label className="mb-1 block text-xs font-medium">أجور التوصيل ({sDraft.currency})</label>
+            <input
+              type="number"
+              min={0}
+              value={sDraft.deliveryFee ?? 0}
+              onChange={(e) => updateDraft((d) => ({ ...d, deliveryFee: Math.max(0, Number(e.target.value) || 0) }))}
+              className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 font-mono text-sm"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium">توصيل مجاني فوق مبلغ</label>
+            <input
+              type="number"
+              min={0}
+              value={sDraft.freeDeliveryThreshold ?? 0}
+              onChange={(e) => updateDraft((d) => ({ ...d, freeDeliveryThreshold: Math.max(0, Number(e.target.value) || 0) }))}
+              placeholder="0 = غير مفعل"
+              className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 font-mono text-sm"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium">نسبة الضريبة المرجعية (%)</label>
+            <input
+              type="number"
+              min={0}
+              max={100}
+              step={0.5}
+              value={sDraft.taxPercent ?? 0}
+              onChange={(e) => updateDraft((d) => ({ ...d, taxPercent: Math.min(100, Math.max(0, Number(e.target.value) || 0)) }))}
+              className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 font-mono text-sm"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium">تنبيه المخزون المنخفض (كارتون)</label>
+            <input
+              type="number"
+              min={0}
+              value={sDraft.lowStockThreshold ?? 10}
+              onChange={(e) => updateDraft((d) => ({ ...d, lowStockThreshold: Math.max(0, Math.round(Number(e.target.value) || 0)) }))}
+              className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 font-mono text-sm"
+            />
+          </div>
         </div>
+
         <div>
-          <label className="mb-1 block text-xs font-medium">رقم الهاتف</label>
-          <input value={sDraft.phone || ''} onChange={(e) => setSDraft((d) => ({ ...d, phone: e.target.value }))} dir="ltr" className="w-full border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
+          <label className="mb-1 block text-xs font-medium">ملاحظة تذييل الفاتورة المطبوعة</label>
+          <input
+            value={sDraft.invoiceFooterNote || ''}
+            onChange={(e) => updateDraft((d) => ({ ...d, invoiceFooterNote: e.target.value }))}
+            placeholder="شكراً لتعاملكم معنا — يرجى مراجعة البضاعة عند الاستلام."
+            className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 text-sm"
+          />
         </div>
+      </div>
+
+      {/* Descriptions & Policies */}
+      <div className="space-y-4 rounded-xl border border-[#E2DFD9] bg-white p-6 shadow-sm">
+        <h4 className="text-sm font-semibold text-[#171717]">الوصف والسياسات</h4>
         <div>
-          <label className="mb-1 block text-xs font-medium">العملة</label>
-          <select
-            value={sDraft.currency || 'IQD'}
-            onChange={(e) => setSDraft((d) => ({ ...d, currency: e.target.value }))}
-            className="w-full border border-[#D4D0C8] px-3 py-2 text-sm"
+          <label className="mb-1 block text-xs font-medium">وصف المعرض</label>
+          <textarea rows={2} value={sDraft.description || ''} onChange={(e) => updateDraft((d) => ({ ...d, description: e.target.value }))} className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 text-sm" />
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+          <div>
+            <label className="mb-1 block text-xs font-medium">سياسة التوصيل</label>
+            <textarea rows={3} value={sDraft.deliveryPolicy || ''} onChange={(e) => updateDraft((d) => ({ ...d, deliveryPolicy: e.target.value }))} className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 text-xs" />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium">سياسة الاستبدال</label>
+            <textarea rows={3} value={sDraft.exchangePolicy || ''} onChange={(e) => updateDraft((d) => ({ ...d, exchangePolicy: e.target.value }))} className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 text-xs" />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium">سياسة الإرجاع</label>
+            <textarea rows={3} value={sDraft.returnPolicy || ''} onChange={(e) => updateDraft((d) => ({ ...d, returnPolicy: e.target.value }))} className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 text-xs" />
+          </div>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-3">
+        <button type="submit" className="rounded-xl bg-[#1E1D1B] px-8 py-3 text-sm font-medium text-white shadow-sm transition hover:bg-[#35332E]">
+          حفظ جميع الإعدادات
+        </button>
+        {settingsDirty && (
+          <button
+            type="button"
+            onClick={() => {
+              setSDraft(settings);
+              setSettingsDirty(false);
+            }}
+            className="rounded-xl border border-[#D4D0C8] bg-white px-5 py-3 text-xs font-medium hover:bg-[#F7F6F3]"
           >
-            <option value="IQD">دينار عراقي (IQD)</option>
-            <option value="USD">دولار أمريكي (USD)</option>
-          </select>
-        </div>
+            إلغاء التعديلات غير المحفوظة
+          </button>
+        )}
       </div>
-
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <div>
-          <label className="mb-1 block text-xs font-medium">العنوان النصي</label>
-          <input value={sDraft.address || ''} onChange={(e) => setSDraft((d) => ({ ...d, address: e.target.value }))} className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
-        </div>
-        <div>
-          <label className="mb-1 block text-xs font-medium">رابط الموقع الجغرافي (Google Maps URL)</label>
-          <input value={sDraft.mapUrl || ''} onChange={(e) => setSDraft((d) => ({ ...d, mapUrl: e.target.value }))} dir="ltr" placeholder="https://maps.google.com/..." className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
-        </div>
-        <div>
-          <label className="mb-1 block text-xs font-medium">رابط إنستغرام</label>
-          <input value={sDraft.instagramUrl || ''} onChange={(e) => setSDraft((d) => ({ ...d, instagramUrl: e.target.value }))} dir="ltr" placeholder="https://instagram.com/..." className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
-        </div>
-        <div>
-          <label className="mb-1 block text-xs font-medium">رابط فيسبوك</label>
-          <input value={sDraft.facebookUrl || ''} onChange={(e) => setSDraft((d) => ({ ...d, facebookUrl: e.target.value }))} dir="ltr" placeholder="https://facebook.com/..." className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
-        </div>
-      </div>
-
-      <div>
-        <label className="mb-1 block text-xs font-medium">وصف المعرض</label>
-        <textarea rows={2} value={sDraft.description || ''} onChange={(e) => setSDraft((d) => ({ ...d, description: e.target.value }))} className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
-      </div>
-
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-        <div>
-          <label className="mb-1 block text-xs font-medium">سياسة التوصيل</label>
-          <textarea rows={3} value={sDraft.deliveryPolicy || ''} onChange={(e) => setSDraft((d) => ({ ...d, deliveryPolicy: e.target.value }))} className="w-full border border-[#D4D0C8] px-3 py-2 text-xs" />
-        </div>
-        <div>
-          <label className="mb-1 block text-xs font-medium">سياسة الاستبدال</label>
-          <textarea rows={3} value={sDraft.exchangePolicy || ''} onChange={(e) => setSDraft((d) => ({ ...d, exchangePolicy: e.target.value }))} className="w-full border border-[#D4D0C8] px-3 py-2 text-xs" />
-        </div>
-        <div>
-          <label className="mb-1 block text-xs font-medium">سياسة الإرجاع</label>
-          <textarea rows={3} value={sDraft.returnPolicy || ''} onChange={(e) => setSDraft((d) => ({ ...d, returnPolicy: e.target.value }))} className="w-full border border-[#D4D0C8] px-3 py-2 text-xs" />
-        </div>
-      </div>
-
-      <button type="submit" className="bg-[#1E1D1B] px-8 py-2.5 text-sm font-medium text-white hover:bg-[#35332E]">
-        حفظ الإعدادات
-      </button>
     </form>
   );
 }

@@ -156,9 +156,10 @@ export function AdminOrdersTab({
           cogsEstimate += (ct.purchaseCostPerCarton + ct.shippingCostPerCarton) * item.cartons;
         }
       }
+      const safePaid = Math.max(0, Math.min(order.finalTotal, Number(paidAmount) || 0));
       await issueInvoiceForOrder({
         order,
-        paidAmount: paidAmount > 0 ? paidAmount : order.finalTotal,
+        paidAmount: safePaid,
         cogsEstimate,
         actorRole,
       });
@@ -349,9 +350,11 @@ export function AdminOrdersTab({
               <div className="flex items-center gap-2">
                 <input
                   type="number"
-                  placeholder="المدفوع IQD"
+                  min={0}
+                  max={selectedOrder.finalTotal}
+                  placeholder="المدفوع (0 للآجل)"
                   value={paidAmount}
-                  onChange={(e) => setPaidAmount(Number(e.target.value))}
+                  onChange={(e) => setPaidAmount(Math.max(0, Number(e.target.value) || 0))}
                   className="w-36 border border-[#D4D0C8] px-2.5 py-2 font-mono text-xs"
                 />
                 <button

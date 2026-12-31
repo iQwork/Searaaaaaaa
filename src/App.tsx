@@ -3,6 +3,7 @@ import { AuthProvider } from './contexts/AuthContext';
 import { StoreProvider } from './contexts/StoreContext';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { StorefrontView } from './components/store/StorefrontView';
+import { StandaloneProductPage } from './components/store/StandaloneProductPage';
 import { RootOwnerVault } from './components/owner/RootOwnerVault';
 import { AdminDashboard } from './components/admin/AdminDashboard';
 import { BranchPortal } from './components/branch-portal/BranchPortal';
@@ -60,13 +61,24 @@ function RouterShell() {
     return <BranchPortal onNavigate={navigate} />;
   }
 
-  // 4. Independent Branch Storefront Link: /branch/:slug
+  // 4. Standalone External QR/Barcode Product Page: /p/:productId or /product/:productId
+  if (normalizedPath.startsWith('/p/') || normalizedPath.startsWith('/product/')) {
+    const rawSeg = normalizedPath.startsWith('/p/')
+      ? normalizedPath.slice(3)
+      : normalizedPath.slice(9);
+    const idOrSku = decodeURIComponent(rawSeg.split('/')[0] || '').trim();
+    if (idOrSku) {
+      return <StandaloneProductPage productIdOrSku={idOrSku} onNavigate={navigate} />;
+    }
+  }
+
+  // 5. Independent Branch Storefront Link: /branch/:slug
   if (normalizedPath.startsWith('/branch/')) {
     const slug = decodeURIComponent(normalizedPath.replace('/branch/', '').split('/')[0] || '').trim();
     return <StorefrontView branchSlug={slug} onNavigate={navigate} />;
   }
 
-  // 5. Main Luxury Ceramic & Porcelain Storefront
+  // 6. Main Luxury Ceramic & Porcelain Storefront
   return <StorefrontView branchSlug={null} onNavigate={navigate} />;
 }
 

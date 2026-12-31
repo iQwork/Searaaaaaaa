@@ -67,14 +67,16 @@ export async function adjustInventoryWithLedger(params: {
       let nextReturned = Number(current.cartonsReturned || 0);
 
       if (params.type === 'damaged') {
-        if (params.cartonsDelta > nextAvailable) {
+        const dmgQty = Math.abs(params.cartonsDelta);
+        if (dmgQty > nextAvailable) {
           throw new Error('الكمية التالفة أكبر من المخزون المتاح.');
         }
-        nextAvailable -= Math.abs(params.cartonsDelta);
-        nextDamaged += Math.abs(params.cartonsDelta);
+        nextAvailable -= dmgQty;
+        nextDamaged += dmgQty;
       } else if (params.type === 'returned') {
-        nextAvailable += Math.abs(params.cartonsDelta);
-        nextReturned += Math.abs(params.cartonsDelta);
+        const retQty = Math.abs(params.cartonsDelta);
+        nextAvailable += retQty;
+        nextReturned += retQty;
       } else {
         nextAvailable += params.cartonsDelta;
       }
@@ -304,11 +306,12 @@ export async function issueInvoiceForOrder(params: {
       updatedAt: serverTimestamp(),
     });
 
-    if (params.order.finalTotal > 0) {
+    const safePaid = Math.max(0, Math.min(params.order.finalTotal, Number(params.paidAmount) || 0));
+    if (safePaid > 0) {
       batch.set(doc(db, 'financialTransactions', `tx_rev_${Date.now()}`), {
         type: 'sale_revenue',
         direction: 'in',
-        amount: params.paidAmount > 0 ? params.paidAmount : params.order.finalTotal,
+        amount: Math.round(safePaid),
         referenceId: invoiceNumber,
         branchId: params.order.branchId,
         description: `إيراد مبيعات فاتورة ${invoiceNumber} — طلب ${params.order.orderNumber}`,
@@ -373,6 +376,58 @@ export async function issueInvoiceForOrder(params: {
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `invoices/${invoiceId}`);
   }
+}
+
+/**
+ * Records a follow-up payment on an open/partial invoice and writes a customer_payment ledger row.
+ */
+export async function settleInvoicePayment(params: {
+  invoiceId: string;
+  invoiceNumber: string;
+  branchId?: string;
+  customerName: string;
+  currentPaid: number;
+  finalTotal: number;
+  paymentAmount: number;
+  actorRole: 'root_owner' | 'main_admin';
+}): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('يجب تسجيل الدخول.');
+  const pay = Math.max(0, Number(params.paymentAmount) || 0);
+  if (pay <= 0) throw new Error('أدخل مبلغ تحصيل أكبر من صفر.');
+  const remainingBefore = Math.max(0, params.finalTotal - params.currentPaid);
+  const actualPay = Math.min(remainingBefore, pay);
+  if (actualPay <= 0) throw new Error('هذه الفاتورة مسددة بالكامل.');
+
+  const nextPaid = params.currentPaid + actualPay;
+  const nextRemaining = Math.max(0, params.finalTotal - nextPaid);
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'invoices', params.invoiceId), {
+    paidAmount: nextPaid,
+    remainingAmount: nextRemaining,
+  });
+  batch.set(doc(db, 'financialTransactions', `tx_pay_${Date.now()}`), {
+    type: 'customer_payment',
+    direction: 'in',
+    amount: Math.round(actualPay),
+    referenceId: params.invoiceNumber,
+    branchId: params.branchId || 'main_store',
+    description: `تحصيل دفعة من العميل ${params.customerName} — فاتورة ${params.invoiceNumber}`,
+    createdBy: user.uid,
+    createdAt: serverTimestamp(),
+  });
+  await batch.commit();
+
+  await writeAuditLog({
+    actorRole: params.actorRole,
+    action: 'settle_invoice',
+    targetCollection: 'invoices',
+    targetId: params.invoiceId,
+    summary: `تحصيل دفعة ${Math.round(actualPay)} للفاتورة ${params.invoiceNumber} (المتبقي: ${nextRemaining})`,
+    previousValue: String(params.currentPaid),
+    newValue: String(nextPaid),
+  });
 }
 
 /**

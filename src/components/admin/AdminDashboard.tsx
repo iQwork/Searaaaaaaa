@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { collection, getDocs, limit, query } from 'firebase/firestore';
-import { LogOut, RefreshCw } from 'lucide-react';
+import { collection, getDocs, limit, onSnapshot, query } from 'firebase/firestore';
+import { LogOut, RefreshCw, ScanLine } from 'lucide-react';
 import { db } from '../../firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { useStore } from '../../contexts/StoreContext';
@@ -23,12 +23,13 @@ import type {
   SupplierRecord,
   WarehouseRecord,
 } from '../../types/commerce';
-import { formatIQD } from '../../utils/ceramic';
+import { formatCurrencyAmount } from '../../utils/ceramic';
 import { AdminCatalogTab } from './AdminCatalogTab';
 import { AdminOrdersTab } from './AdminOrdersTab';
 import { AdminInventoryTab } from './AdminInventoryTab';
 import { AdminAccountingTab } from './AdminAccountingTab';
 import { AdminOperationsTab } from './AdminOperationsTab';
+import { BarcodeScannerModal } from '../common/BarcodeScannerModal';
 
 type AdminSection =
   | 'overview'
@@ -47,6 +48,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
   const { settings, categories, products, pricingMap, refreshCatalog } = useStore();
 
   const [section, setSection] = useState<AdminSection>('overview');
+  const [scannerOpen, setScannerOpen] = useState(false);
   const [notice, setNotice] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -170,6 +172,47 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
   useEffect(() => {
     void loadAllAdminData();
   }, [loadAllAdminData]);
+
+  // Real-time listeners for live operational tables (zero manual refresh needed)
+  useEffect(() => {
+    if (!isAuthorized) return;
+    const unsubOrders = onSnapshot(
+      query(collection(db, 'orders'), limit(200)),
+      (snap) => {
+        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<OrderRecord, 'id'>) }));
+        list.sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0));
+        setOrders(list);
+      },
+      () => {}
+    );
+    const unsubInv = onSnapshot(
+      query(collection(db, 'inventory'), limit(200)),
+      (snap) => {
+        setInventory(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InventoryRecord, 'id'>) })));
+      },
+      () => {}
+    );
+    const unsubInvoices = onSnapshot(
+      query(collection(db, 'invoices'), limit(150)),
+      (snap) => {
+        setInvoices(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InvoiceRecord, 'id'>) })));
+      },
+      () => {}
+    );
+    const unsubBranches = onSnapshot(
+      query(collection(db, 'branches'), limit(100)),
+      (snap) => {
+        setBranches(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BranchRecord, 'id'>) })));
+      },
+      () => {}
+    );
+    return () => {
+      unsubOrders();
+      unsubInv();
+      unsubInvoices();
+      unsubBranches();
+    };
+  }, [isAuthorized]);
 
   const handleRefreshAll = async () => {
     await Promise.all([refreshCatalog(), loadAllAdminData()]);
@@ -313,13 +356,22 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
             {navItems.find((n) => n.id === section)?.label}
           </h1>
           <div className="flex items-center gap-2">
-            <span className="hidden text-xs text-[#6B6760] sm:inline">
-              الأسعار في المتجر الرئيسي: {settings.showMainStorePrices ? 'ظاهرة' : 'مخفية (واتساب)'}
+            <span className="hidden text-xs text-[#6B6760] md:inline">
+              الأسعار: {settings.showMainStorePrices ? 'ظاهرة' : 'واتساب'}
             </span>
             <button
               type="button"
+              onClick={() => setScannerOpen(true)}
+              className="flex items-center gap-1.5 rounded-lg bg-[#1E1D1B] px-3 py-1.5 text-xs font-medium text-white shadow-sm transition hover:bg-[#35332E]"
+            >
+              <ScanLine className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">مسح باركود / طلب سريع</span>
+              <span className="sm:hidden">مسح</span>
+            </button>
+            <button
+              type="button"
               onClick={handleRefreshAll}
-              className="flex items-center gap-1.5 border border-[#D4D0C8] px-3 py-1.5 text-xs hover:bg-[#F7F6F3]"
+              className="flex items-center gap-1.5 rounded-lg border border-[#D4D0C8] px-3 py-1.5 text-xs hover:bg-[#F7F6F3]"
             >
               <RefreshCw className="h-3.5 w-3.5" /> تحديث
             </button>
@@ -345,7 +397,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                 </div>
                 <div className="border border-[#E2DFD9] bg-white p-5">
                   <p className="text-xs text-[#6B6760]">إيرادات المبيعات المحصلة</p>
-                  <p className="mt-1 font-mono text-2xl font-bold tabular-nums">{formatIQD(totalRevenue)}</p>
+                  <p className="mt-1 font-mono text-2xl font-bold tabular-nums">{formatCurrencyAmount(totalRevenue, settings.currency)}</p>
                 </div>
                 <div className="border border-[#E2DFD9] bg-white p-5">
                   <p className="text-xs text-[#6B6760]">المخزون المتاح (كارتون / م²)</p>
@@ -357,6 +409,23 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                   <p className="text-xs text-[#6B6760]">الفروع النشطة</p>
                   <p className="mt-1 font-mono text-2xl font-bold tabular-nums">{branches.filter((b) => b.isActive).length}</p>
                 </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#1E1D1B] bg-[#1E1D1B] p-5 text-white">
+                <div>
+                  <p className="text-sm font-semibold">نقطة بيع سريعة وماسح الباركود بالكاميرا</p>
+                  <p className="mt-0.5 text-xs text-[#CFCAC2]">
+                    امسح أي باركود أو QR بكاميرا الهاتف أو الحاسوب لتجهيز الطلب مباشرةً أو إضافة/خصم المخزون فوراً.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setScannerOpen(true)}
+                  className="flex items-center gap-2 rounded-lg bg-white px-5 py-2.5 text-xs font-semibold text-[#171717] transition hover:bg-[#EDEBE5]"
+                >
+                  <ScanLine className="h-4 w-4" />
+                  فتح كاميرا المسح الآن
+                </button>
               </div>
 
               {products.length === 0 && (
@@ -388,6 +457,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
               pricingMap={pricingMap}
               costsMap={costsMap}
               inventory={inventory}
+              warehouses={warehouses}
               actorRole={actorRole}
               onRefresh={handleRefreshAll}
               onNotify={setNotice}
@@ -412,6 +482,8 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
               warehouses={warehouses}
               inventory={inventory}
               movements={movements}
+              lowStockThreshold={settings.lowStockThreshold}
+              onOpenScanner={() => setScannerOpen(true)}
               actorRole={actorRole}
               onRefresh={handleRefreshAll}
               onNotify={setNotice}
@@ -463,6 +535,21 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
           )}
         </main>
       </div>
+
+      <BarcodeScannerModal
+        open={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        products={products}
+        pricingMap={pricingMap}
+        inventory={inventory}
+        warehouses={warehouses}
+        currency={settings.currency}
+        actorRole={actorRole}
+        onCompleted={async (msg) => {
+          setNotice(msg);
+          await handleRefreshAll();
+        }}
+      />
     </div>
   );
 }

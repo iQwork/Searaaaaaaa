@@ -447,19 +447,30 @@ service cloud.firestore {
 
     function isValidSystemSettings(data) {
       return data.keys().hasAll(['storeName', 'whatsappNumber', 'currency', 'showMainStorePrices', 'showProducts', 'ordersEnabled', 'updatedAt']) &&
-        data.keys().hasOnly(['storeName', 'storeTagline', 'description', 'logoUrl', 'accentColor', 'whatsappNumber', 'phone', 'address', 'mapUrl', 'instagramUrl', 'facebookUrl', 'currency', 'deliveryPolicy', 'returnPolicy', 'exchangePolicy', 'showMainStorePrices', 'showProducts', 'adsEnabled', 'ordersEnabled', 'updatedAt']) &&
+        data.keys().hasOnly(['storeName', 'storeTagline', 'description', 'logoUrl', 'accentColor', 'heroTitle', 'heroSubtitle', 'heroImageUrl', 'heroCtaText', 'whatsappNumber', 'phone', 'address', 'workingHours', 'mapUrl', 'instagramUrl', 'facebookUrl', 'currency', 'deliveryFee', 'freeDeliveryThreshold', 'taxPercent', 'invoiceFooterNote', 'lowStockThreshold', 'allowWhatsAppWhenPricesShown', 'deliveryPolicy', 'returnPolicy', 'exchangePolicy', 'showMainStorePrices', 'showProducts', 'adsEnabled', 'ordersEnabled', 'updatedAt']) &&
         data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 120 &&
         (!('storeTagline' in data) || (data.storeTagline is string && data.storeTagline.size() <= 220)) &&
         (!('description' in data) || (data.description is string && data.description.size() <= 800)) &&
         (!('logoUrl' in data) || isHttpUrl(data.logoUrl)) &&
         (!('accentColor' in data) || (data.accentColor is string && data.accentColor.size() <= 20)) &&
+        (!('heroTitle' in data) || (data.heroTitle is string && data.heroTitle.size() <= 160)) &&
+        (!('heroSubtitle' in data) || (data.heroSubtitle is string && data.heroSubtitle.size() <= 320)) &&
+        (!('heroImageUrl' in data) || isHttpUrl(data.heroImageUrl)) &&
+        (!('heroCtaText' in data) || (data.heroCtaText is string && data.heroCtaText.size() <= 60)) &&
         data.whatsappNumber is string && data.whatsappNumber.size() >= 6 && data.whatsappNumber.size() <= 32 &&
         (!('phone' in data) || (data.phone is string && data.phone.size() <= 32)) &&
         (!('address' in data) || (data.address is string && data.address.size() <= 260)) &&
+        (!('workingHours' in data) || (data.workingHours is string && data.workingHours.size() <= 140)) &&
         (!('mapUrl' in data) || isHttpUrl(data.mapUrl)) &&
         (!('instagramUrl' in data) || isHttpUrl(data.instagramUrl)) &&
         (!('facebookUrl' in data) || isHttpUrl(data.facebookUrl)) &&
         data.currency is string && data.currency.size() <= 10 &&
+        (!('deliveryFee' in data) || (data.deliveryFee is number && data.deliveryFee >= 0 && data.deliveryFee <= 10000000)) &&
+        (!('freeDeliveryThreshold' in data) || (data.freeDeliveryThreshold is number && data.freeDeliveryThreshold >= 0 && data.freeDeliveryThreshold <= 1000000000)) &&
+        (!('taxPercent' in data) || (data.taxPercent is number && data.taxPercent >= 0 && data.taxPercent <= 100)) &&
+        (!('invoiceFooterNote' in data) || (data.invoiceFooterNote is string && data.invoiceFooterNote.size() <= 500)) &&
+        (!('lowStockThreshold' in data) || (data.lowStockThreshold is number && data.lowStockThreshold >= 0 && data.lowStockThreshold <= 100000)) &&
+        (!('allowWhatsAppWhenPricesShown' in data) || data.allowWhatsAppWhenPricesShown is bool) &&
         (!('deliveryPolicy' in data) || (data.deliveryPolicy is string && data.deliveryPolicy.size() <= 800)) &&
         (!('returnPolicy' in data) || (data.returnPolicy is string && data.returnPolicy.size() <= 800)) &&
         (!('exchangePolicy' in data) || (data.exchangePolicy is string && data.exchangePolicy.size() <= 800)) &&
@@ -816,7 +827,7 @@ service cloud.firestore {
         (
           isRootOwner() ||
           (
-            incoming().diff(existing()).affectedKeys().hasOnly(['storeName', 'storeTagline', 'description', 'logoUrl', 'accentColor', 'whatsappNumber', 'phone', 'address', 'mapUrl', 'instagramUrl', 'facebookUrl', 'currency', 'deliveryPolicy', 'returnPolicy', 'exchangePolicy', 'showMainStorePrices', 'showProducts', 'adsEnabled', 'ordersEnabled', 'updatedAt']) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['storeName', 'storeTagline', 'description', 'logoUrl', 'accentColor', 'heroTitle', 'heroSubtitle', 'heroImageUrl', 'heroCtaText', 'whatsappNumber', 'phone', 'address', 'workingHours', 'mapUrl', 'instagramUrl', 'facebookUrl', 'currency', 'deliveryFee', 'freeDeliveryThreshold', 'taxPercent', 'invoiceFooterNote', 'lowStockThreshold', 'allowWhatsAppWhenPricesShown', 'deliveryPolicy', 'returnPolicy', 'exchangePolicy', 'showMainStorePrices', 'showProducts', 'adsEnabled', 'ordersEnabled', 'updatedAt']) &&
             (incoming().showMainStorePrices == existing().showMainStorePrices || hasAdminPerm('canTogglePrices'))
           )
         );

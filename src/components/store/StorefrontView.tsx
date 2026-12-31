@@ -7,20 +7,21 @@ import {
   useTransform,
 } from 'framer-motion';
 import {
+  ArrowUpLeft,
+  ChevronDown,
+  Clock,
   MapPin,
   MessageCircle,
   Phone,
   Search,
   ShoppingBag,
-  ArrowUpLeft,
-  ChevronDown,
+  Sparkles,
 } from 'lucide-react';
 import {
   collection,
   doc,
-  getDoc,
-  getDocs,
   limit,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -42,6 +43,7 @@ import {
   buildWhatsAppInquiryUrl,
   formatCurrencyAmount,
   sanitizeHexColor,
+  sanitizeImageUrl,
   validateSafeHref,
 } from '../../utils/ceramic';
 import { SafeImage } from '../common/SafeImage';
@@ -80,18 +82,26 @@ function AdBanner({ ad }: { ad: AdvertisementRecord }) {
       whileInView={{ opacity: 1, y: 0, scale: 1 }}
       viewport={{ once: true, amount: 0.16 }}
       transition={{ duration: 0.65, ease: APPLE_EASE }}
-      className="group relative overflow-hidden bg-[#1E1D1B] text-[#F7F6F3]"
+      className="group relative overflow-hidden rounded-2xl bg-[#151412] text-[#F7F6F3] shadow-lg"
     >
       <SafeImage
         src={ad.imageUrl}
         alt={ad.title}
-        className="h-56 w-full object-cover opacity-75 transition duration-700 ease-out group-hover:scale-[1.05]"
+        className="h-60 w-full object-cover opacity-80 transition duration-700 ease-out group-hover:scale-[1.06]"
       />
-      <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/35 to-transparent" />
-      <div className="absolute inset-x-0 bottom-0 p-6 md:p-8">
-        <h3 className="font-display text-2xl font-bold md:text-3xl">{ad.title}</h3>
-        {ad.description && (
-          <p className="mt-1.5 max-w-xl text-sm text-[#E2DFD9]">{ad.description}</p>
+      <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 to-transparent" />
+      <div className="absolute inset-x-0 bottom-0 flex flex-wrap items-end justify-between gap-4 p-6 md:p-8">
+        <div>
+          <h3 className="font-display text-2xl font-bold md:text-3xl">{ad.title}</h3>
+          {ad.description && (
+            <p className="mt-1.5 max-w-xl text-sm text-[#E2DFD9]">{ad.description}</p>
+          )}
+        </div>
+        {safeHref !== '#' && (
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-2 text-xs font-semibold text-[#171717] transition group-hover:bg-[#FAF9F6]">
+            استكشف العرض
+            <ArrowUpLeft className="h-3.5 w-3.5" />
+          </span>
         )}
       </div>
     </motion.div>
@@ -113,9 +123,21 @@ interface HeroSectionProps {
   eyebrow: string;
   title: string;
   description?: string;
+  ctaText: string;
+  showPrices: boolean;
+  onQuickAction: () => void;
 }
 
-function HeroSection({ imageSrc, alt, eyebrow, title, description }: HeroSectionProps) {
+function HeroSection({
+  imageSrc,
+  alt,
+  eyebrow,
+  title,
+  description,
+  ctaText,
+  showPrices,
+  onQuickAction,
+}: HeroSectionProps) {
   const heroRef = useRef<HTMLElement>(null);
   const { scrollYProgress } = useScroll({
     target: heroRef,
@@ -123,15 +145,15 @@ function HeroSection({ imageSrc, alt, eyebrow, title, description }: HeroSection
   });
 
   const bgY = useTransform(scrollYProgress, [0, 1], ['0%', '18%']);
-  const bgScale = useTransform(scrollYProgress, [0, 1], [1.04, 1.16]);
-  const textY = useTransform(scrollYProgress, [0, 1], [0, -48]);
-  const textOpacity = useTransform(scrollYProgress, [0, 0.85], [1, 0.2]);
+  const bgScale = useTransform(scrollYProgress, [0, 1], [1.04, 1.15]);
+  const textY = useTransform(scrollYProgress, [0, 1], [0, -52]);
+  const textOpacity = useTransform(scrollYProgress, [0, 0.85], [1, 0.18]);
   const cueOpacity = useTransform(scrollYProgress, [0, 0.35], [1, 0]);
 
   return (
     <section
       ref={heroRef}
-      className="relative h-[74vh] min-h-[500px] max-h-[760px] overflow-hidden bg-[#171614] text-[#F7F6F3]"
+      className="relative h-[78vh] min-h-[540px] max-h-[820px] overflow-hidden bg-[#11100E] text-[#FAF9F6]"
     >
       <motion.div
         style={{ y: bgY, scale: bgScale }}
@@ -143,31 +165,34 @@ function HeroSection({ imageSrc, alt, eyebrow, title, description }: HeroSection
         <SafeImage
           src={imageSrc}
           alt={alt}
-          className="h-full w-full object-cover object-center opacity-82"
+          className="h-full w-full object-cover object-center opacity-85"
         />
       </motion.div>
 
-      <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/88 via-black/40 to-black/20" />
-      <div className="pointer-events-none absolute inset-0 bg-gradient-to-l from-black/35 via-transparent to-transparent" />
+      {/* Luminous architectural scrim + subtle warm radial depth */}
+      <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#11100E]/92 via-[#11100E]/42 to-[#11100E]/20" />
+      <div className="pointer-events-none absolute inset-0 bg-gradient-to-l from-[#11100E]/65 via-transparent to-transparent" />
+      <div className="pointer-events-none absolute -top-24 left-1/4 h-96 w-96 rounded-full bg-[#C8A97E]/15 blur-3xl" />
 
       <motion.div
         style={{ y: textY, opacity: textOpacity }}
-        className="relative z-10 mx-auto flex h-full max-w-7xl flex-col justify-end px-6 pb-14 will-change-transform sm:px-8 md:pb-20"
+        className="relative z-10 mx-auto flex h-full max-w-7xl flex-col justify-end px-6 pb-16 will-change-transform sm:px-8 md:pb-24"
       >
         <motion.p
           initial={{ opacity: 0, y: 14 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.6, delay: 0.08, ease: APPLE_EASE }}
-          className="text-xs font-medium tracking-wide text-[#DDD9D1]"
+          className="flex items-center gap-2 text-xs font-medium tracking-wide text-[#E6DFD3]"
         >
-          {eyebrow}
+          <Sparkles className="h-3.5 w-3.5 text-[#D8BC94]" />
+          <span>{eyebrow}</span>
         </motion.p>
 
         <motion.h1
-          initial={{ opacity: 0, y: 22 }}
+          initial={{ opacity: 0, y: 24 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.8, delay: 0.16, ease: APPLE_EASE }}
-          className="mt-3 max-w-3xl font-display text-4xl font-bold leading-[1.15] text-white md:text-6xl lg:text-[4.25rem]"
+          transition={{ duration: 0.85, delay: 0.16, ease: APPLE_EASE }}
+          className="mt-4 max-w-3xl font-display text-4xl font-bold leading-[1.12] text-white sm:text-5xl md:text-6xl lg:text-[4.5rem]"
         >
           {title}
         </motion.h1>
@@ -177,7 +202,7 @@ function HeroSection({ imageSrc, alt, eyebrow, title, description }: HeroSection
             initial={{ opacity: 0, y: 18 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.75, delay: 0.28, ease: APPLE_EASE }}
-            className="mt-4 max-w-xl text-sm leading-relaxed text-[#E2DFD9] md:text-base"
+            className="mt-4 max-w-xl text-sm leading-relaxed text-[#E5E0D7] md:text-base"
           >
             {description}
           </motion.p>
@@ -187,25 +212,26 @@ function HeroSection({ imageSrc, alt, eyebrow, title, description }: HeroSection
           initial={{ opacity: 0, y: 16 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.7, delay: 0.38, ease: APPLE_EASE }}
-          className="mt-8 flex flex-wrap items-center gap-4"
+          className="mt-8 flex flex-wrap items-center gap-3.5"
         >
           <motion.a
-            whileHover={{ y: -2 }}
+            whileHover={{ y: -2, scale: 1.01 }}
             whileTap={{ scale: 0.97 }}
             href="#catalog"
-            className="group flex items-center gap-2 bg-[#F7F6F3] px-6 py-3 text-sm font-medium text-[#171717] transition-colors hover:bg-white"
+            className="group flex items-center gap-2 rounded-full bg-white px-7 py-3.5 text-sm font-semibold text-[#11100E] shadow-lg transition hover:bg-[#FAF9F6]"
           >
-            تصفح المجموعات
+            {ctaText}
             <ArrowUpLeft className="h-4 w-4 transition-transform duration-300 group-hover:-translate-x-0.5 group-hover:-translate-y-0.5" />
           </motion.a>
-          <motion.a
+          <motion.button
             whileHover={{ y: -2 }}
             whileTap={{ scale: 0.97 }}
-            href="#categories"
-            className="border border-white/40 px-6 py-3 text-sm font-medium text-white backdrop-blur-[2px] transition-colors hover:bg-white/12"
+            type="button"
+            onClick={onQuickAction}
+            className="rounded-full border border-white/40 bg-white/10 px-6 py-3.5 text-sm font-medium text-white backdrop-blur-md transition hover:bg-white/20"
           >
-            الأقسام
-          </motion.a>
+            {showPrices ? 'استعراض السلة والطلب' : 'استفسار سريع عبر واتساب'}
+          </motion.button>
         </motion.div>
       </motion.div>
 
@@ -213,13 +239,13 @@ function HeroSection({ imageSrc, alt, eyebrow, title, description }: HeroSection
         href="#categories"
         style={{ opacity: cueOpacity }}
         aria-label="الانتقال إلى الأقسام"
-        className="absolute bottom-5 left-1/2 z-10 hidden -translate-x-1/2 flex-col items-center gap-1 text-[10px] tracking-widest text-white/75 transition hover:text-white md:flex"
+        className="absolute bottom-6 left-1/2 z-10 hidden -translate-x-1/2 flex-col items-center gap-1 text-white/75 transition hover:text-white md:flex"
       >
         <motion.span
-          animate={{ y: [0, 5, 0] }}
+          animate={{ y: [0, 6, 0] }}
           transition={{ duration: 2.1, repeat: Infinity, ease: 'easeInOut' }}
         >
-          <ChevronDown className="h-4 w-4" />
+          <ChevronDown className="h-5 w-5" />
         </motion.span>
       </motion.a>
     </section>
@@ -260,7 +286,6 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
   });
 
   const isBranchMode = Boolean(branchSlug);
-  // Each branch website now independently controls whether its custom prices are visible
   const showPrices = isBranchMode
     ? branch?.hideAllPrices === false
     : settings.showMainStorePrices;
@@ -268,6 +293,7 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
   const activeWhatsapp =
     isBranchMode && branch?.phone ? branch.phone : settings.whatsappNumber;
 
+  // Real-time branch listener (zero refresh when branch settings/price visibility changes)
   useEffect(() => {
     if (!branchSlug) {
       setBranch(null);
@@ -277,78 +303,84 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
       return;
     }
 
-    let cancelled = false;
     setBranchLoading(true);
     setBranchNotFound(false);
-    setBranchPricingMap({});
+    let visitLogged = false;
 
-    (async () => {
-      try {
-        const snap = await getDoc(doc(db, 'branches', branchSlug));
-        if (cancelled) return;
+    const unsubBranch = onSnapshot(
+      doc(db, 'branches', branchSlug),
+      (snap) => {
         if (!snap.exists() || snap.data()?.isActive !== true) {
           setBranchNotFound(true);
           setBranch(null);
+          setBranchPricingMap({});
+          setBranchLoading(false);
           return;
         }
-
         const bData = { id: snap.id, ...(snap.data() as Omit<BranchRecord, 'id'>) };
         setBranch(bData);
+        setBranchNotFound(false);
+        setBranchLoading(false);
 
-        // Load public custom prices for this branch only when branch prices are enabled
-        if (bData.hideAllPrices === false) {
-          try {
-            const bpSnap = await getDocs(
-              query(
-                collection(db, 'branchPricing'),
-                where('branchId', '==', bData.slug),
-                where('isVisibleInBranch', '==', true),
-                limit(150)
-              )
-            );
-            if (!cancelled) {
-              const nextMap: Record<string, ProductPricingRecord> = {};
-              bpSnap.docs.forEach((d) => {
-                const row = d.data() as Omit<BranchPricingRecord, 'id'>;
-                if (row.productId && Number(row.pricePerMeter || 0) > 0) {
-                  nextMap[row.productId] = {
-                    productId: row.productId,
-                    pricePerMeter: Number(row.pricePerMeter || 0),
-                    pricePerCarton: Number(row.pricePerCarton || 0),
-                    pricePerPiece: Number(row.pricePerPiece || 0),
-                    updatedBy: row.updatedBy || '',
-                    updatedAt: row.updatedAt,
-                  };
-                }
-              });
-              setBranchPricingMap(nextMap);
-            }
-          } catch {
-            if (!cancelled) setBranchPricingMap({});
-          }
-        } else if (!cancelled) {
-          setBranchPricingMap({});
+        if (!visitLogged) {
+          visitLogged = true;
+          const visitId = `vis_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+          void setDoc(doc(db, 'branchVisits', visitId), {
+            branchId: bData.slug,
+            createdAt: serverTimestamp(),
+          }).catch(() => {});
         }
-
-        // Log branch visit event for real analytics
-        const visitId = `vis_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-        void setDoc(doc(db, 'branchVisits', visitId), {
-          branchId: bData.slug,
-          createdAt: serverTimestamp(),
-        }).catch(() => {});
-      } catch {
-        if (!cancelled) setBranchNotFound(true);
-      } finally {
-        if (!cancelled) setBranchLoading(false);
+      },
+      () => {
+        setBranchNotFound(true);
+        setBranch(null);
+        setBranchLoading(false);
       }
-    })();
+    );
 
-    return () => {
-      cancelled = true;
-    };
+    return () => unsubBranch();
   }, [branchSlug]);
 
-  // Sync dynamic store accent color via CSS custom property (no inline JSX styles)
+  // Real-time branch pricing listener (subscribes ONLY when branch prices are enabled)
+  useEffect(() => {
+    if (!branch || branch.hideAllPrices !== false) {
+      setBranchPricingMap({});
+      return;
+    }
+
+    const q = query(
+      collection(db, 'branchPricing'),
+      where('branchId', '==', branch.slug),
+      where('isVisibleInBranch', '==', true),
+      limit(150)
+    );
+
+    const unsubPrices = onSnapshot(
+      q,
+      (bpSnap) => {
+        const nextMap: Record<string, ProductPricingRecord> = {};
+        bpSnap.docs.forEach((d) => {
+          const row = d.data() as Omit<BranchPricingRecord, 'id'>;
+          if (row.productId && Number(row.pricePerMeter || 0) > 0) {
+            nextMap[row.productId] = {
+              productId: row.productId,
+              pricePerMeter: Number(row.pricePerMeter || 0),
+              pricePerCarton: Number(row.pricePerCarton || 0),
+              pricePerPiece: Number(row.pricePerPiece || 0),
+              updatedBy: row.updatedBy || '',
+              updatedAt: row.updatedAt,
+            };
+          }
+        });
+        setBranchPricingMap(nextMap);
+      },
+      () => setBranchPricingMap({})
+    );
+
+    return () => unsubPrices();
+  }, [branch]);
+
+  // Sync dynamic store accent color via CSS custom property
   useEffect(() => {
     const accent = sanitizeHexColor(settings.accentColor, '#1E1D1B');
     document.documentElement.style.setProperty('--store-accent', accent);
@@ -366,17 +398,22 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
     });
   }, [ads, isBranchMode, settings.adsEnabled]);
 
-  const filteredProducts = useMemo(() => {
+  const publishedProducts = useMemo(() => {
     if (!settings.showProducts) return [];
     const allowedSet =
       isBranchMode && branch?.assignedProductIds && branch.assignedProductIds.length > 0
         ? new Set(branch.assignedProductIds)
         : null;
-
-    const q = searchQuery.trim().toLowerCase();
     return products.filter((p) => {
       if (!p.isPublished) return false;
       if (allowedSet && !allowedSet.has(p.id)) return false;
+      return true;
+    });
+  }, [products, settings.showProducts, isBranchMode, branch]);
+
+  const filteredProducts = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return publishedProducts.filter((p) => {
       if (selectedCategoryId !== 'all' && p.categoryId !== selectedCategoryId) return false;
       if (!q) return true;
       return (
@@ -388,10 +425,13 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
         p.origin.toLowerCase().includes(q)
       );
     });
-  }, [products, settings.showProducts, isBranchMode, branch, selectedCategoryId, searchQuery]);
+  }, [publishedProducts, selectedCategoryId, searchQuery]);
 
-  // Dynamic category layout rule:
-  // 1 -> full width, 2 -> balanced half/half, 3+ -> responsive grid
+  const uniqueOriginsCount = useMemo(() => {
+    const origins = new Set(publishedProducts.map((p) => (p.origin || '').trim()).filter(Boolean));
+    return origins.size;
+  }, [publishedProducts]);
+
   const categoryGridClass = useMemo(() => {
     const count = categories.length;
     if (count === 1) return 'grid-cols-1';
@@ -401,7 +441,6 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
   }, [categories.length]);
 
   const handleProductClick = (product: ProductRecord) => {
-    // On main store when prices are hidden, clicking any product redirects immediately to WhatsApp inquiry
     if (!isBranchMode && !showPrices) {
       const url = buildWhatsAppInquiryUrl(activeWhatsapp, product);
       window.open(url, '_blank', 'noopener,noreferrer');
@@ -452,6 +491,14 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
   const insideCategoriesAd = visibleAds.find((a) => a.placement === 'inside_categories');
   const footerAd = visibleAds.find((a) => a.placement === 'footer_banner');
 
+  const heroImageSrc =
+    heroAd?.imageUrl || sanitizeImageUrl(settings.heroImageUrl) || HERO_FALLBACK;
+  const heroTitleText =
+    heroAd?.title || settings.heroTitle || 'فخامة الحجر والبورسلان في مساحة معمارية واحدة';
+  const heroSubtitleText =
+    heroAd?.description || settings.heroSubtitle || settings.description;
+  const heroCtaLabel = settings.heroCtaText || 'تصفح المجموعات';
+
   const catalogSubtitle = useMemo(() => {
     if (isBranchMode) {
       return showPrices
@@ -465,7 +512,7 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
 
   if (branchLoading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#F7F6F3] text-sm text-[#6B6760]">
+      <div className="flex min-h-screen items-center justify-center bg-[#FAF9F6] text-sm text-[#6B6760]">
         جارٍ تحميل واجهة الفرع...
       </div>
     );
@@ -473,7 +520,7 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
 
   if (isBranchMode && branchNotFound) {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center bg-[#F7F6F3] px-6 text-center">
+      <div className="flex min-h-screen flex-col items-center justify-center bg-[#FAF9F6] px-6 text-center">
         <h1 className="font-display text-4xl font-bold text-[#171717]">رابط الفرع غير متاح</h1>
         <p className="mt-3 max-w-md text-sm text-[#6B6760]">
           قد يكون هذا الرابط معطّلاً أو غير صحيح. يمكنك تصفح المعرض الرئيسي بدلاً من ذلك.
@@ -481,7 +528,7 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
         <button
           type="button"
           onClick={() => onNavigate('/')}
-          className="mt-6 bg-[#1E1D1B] px-6 py-2.5 text-sm font-medium text-white hover:bg-[#35332E]"
+          className="mt-6 rounded-full bg-[#1E1D1B] px-7 py-3 text-sm font-medium text-white hover:bg-[#35332E]"
         >
           الانتقال للمعرض الرئيسي
         </button>
@@ -491,11 +538,10 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="min-h-screen bg-[#F7F6F3] text-[#171717]">
+      <div className="min-h-screen bg-[#FAF9F6] text-[#171717]">
         {/* Strict 3-zone Frosted Sticky Header */}
-        <header className="sticky top-0 z-40 border-b border-[#E2DFD9]/90 bg-[#F7F6F3]/85 backdrop-blur-xl">
+        <header className="sticky top-0 z-40 border-b border-[#E6E2DA]/90 bg-[#FAF9F6]/85 backdrop-blur-xl">
           <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-8 px-4 sm:px-6 lg:px-8">
-            {/* Zone 1: Single wordmark */}
             <button
               type="button"
               onClick={() => onNavigate(isBranchMode && branch ? `/branch/${branch.slug}` : '/')}
@@ -505,13 +551,12 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
                 <SafeImage
                   src={settings.logoUrl}
                   alt={settings.storeName}
-                  className="h-8 w-8 object-contain"
+                  className="h-8 w-8 rounded object-contain"
                 />
               ) : null}
               <span>{settings.storeName}</span>
             </button>
 
-            {/* Zone 2: Concise single-line navigation links */}
             <nav className="hidden items-center gap-7 text-sm font-medium text-[#4A4741] md:flex">
               <a href="#categories" className="shrink-0 whitespace-nowrap transition-colors hover:text-[#171717]">
                 الأقسام
@@ -527,14 +572,13 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
               </a>
             </nav>
 
-            {/* Zone 3: 1 primary action */}
             <div className="flex shrink-0 items-center gap-3">
               {showPrices ? (
                 <motion.button
                   whileTap={{ scale: 0.96 }}
                   type="button"
                   onClick={() => setDrawerOpen(true)}
-                  className="flex shrink-0 items-center gap-2 whitespace-nowrap bg-[var(--store-accent,#1E1D1B)] px-4 py-2 text-xs font-medium text-[#F7F6F3] transition-opacity hover:opacity-90"
+                  className="flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full bg-[var(--store-accent,#1E1D1B)] px-5 py-2 text-xs font-medium text-[#FAF9F6] shadow-sm transition-opacity hover:opacity-90"
                 >
                   <ShoppingBag className="h-4 w-4" />
                   <span>السلة</span>
@@ -546,7 +590,7 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
                   href={formatWhatsAppHref(activeWhatsapp)}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex shrink-0 items-center gap-2 whitespace-nowrap bg-[var(--store-accent,#1E1D1B)] px-4 py-2 text-xs font-medium text-[#F7F6F3] transition-opacity hover:opacity-90"
+                  className="flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full bg-[var(--store-accent,#1E1D1B)] px-5 py-2 text-xs font-medium text-[#FAF9F6] shadow-sm transition-opacity hover:opacity-90"
                 >
                   <MessageCircle className="h-4 w-4" />
                   <span>{isBranchMode ? 'واتساب الفرع' : 'واتساب المعرض'}</span>
@@ -556,41 +600,79 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
           </div>
         </header>
 
-        {/* Ultra-thin scroll progress hairline under header (RTL right-origin) */}
+        {/* Scroll progress hairline */}
         <motion.div
           style={{ scaleX: progressScaleX }}
           className="pointer-events-none fixed inset-x-0 top-16 z-50 h-[2px] origin-right bg-[var(--store-accent,#1E1D1B)]"
         />
 
-        {/* Hero Section with scroll-linked Apple-style parallax */}
+        {/* Hero Section */}
         <HeroSection
-          imageSrc={heroAd?.imageUrl || HERO_FALLBACK}
+          imageSrc={heroImageSrc}
           alt={settings.storeName}
           eyebrow={
             isBranchMode && branch
               ? `واجهة الفرع · ${branch.name}${branch.city ? ` · ${branch.city}` : ''}`
               : settings.storeTagline || 'معرض السيراميك والبورسلان'
           }
-          title={heroAd?.title || 'فخامة الحجر والبورسلان في مساحة معمارية واحدة'}
-          description={heroAd?.description || settings.description}
+          title={heroTitleText}
+          description={heroSubtitleText}
+          ctaText={heroCtaLabel}
+          showPrices={showPrices}
+          onQuickAction={() => {
+            if (showPrices) {
+              setDrawerOpen(true);
+            } else {
+              window.open(formatWhatsAppHref(activeWhatsapp), '_blank', 'noopener,noreferrer');
+            }
+          }}
         />
 
         {/* Seamless Architectural Marquee Strip */}
         <div
           aria-hidden="true"
-          className="showroom-marquee-wrap overflow-hidden border-b border-[#E2DFD9] bg-[#1E1D1B] py-3 text-[#EAE6DF]"
+          className="showroom-marquee-wrap overflow-hidden border-b border-[#252320] bg-[#161513] py-3.5 text-[#E8E3DA]"
         >
           <div className="showroom-marquee-track items-center gap-10 whitespace-nowrap text-xs font-medium tracking-wide">
             {[...MARQUEE_HIGHLIGHTS, ...MARQUEE_HIGHLIGHTS].map((label, idx) => (
               <span key={idx} className="inline-flex items-center gap-10">
                 <span>{label}</span>
-                <span className="h-1 w-1 rounded-full bg-[#B5B0A6]/70" />
+                <span className="h-1 w-1 rounded-full bg-[#C8A97E]" />
               </span>
             ))}
           </div>
         </div>
 
-        {/* Dynamic Categories Grid */}
+        {/* Real-Data Architectural Metrics Strip */}
+        <section className="border-b border-[#E6E2DA] bg-white">
+          <div className="mx-auto grid max-w-7xl grid-cols-2 divide-y divide-[#EEEBE4] px-4 sm:px-6 md:grid-cols-4 md:divide-x md:divide-x-reverse md:divide-y-0 lg:px-8">
+            {[
+              { label: 'تصميم متوفر', value: String(publishedProducts.length) },
+              { label: 'قسم رئيسي', value: String(categories.length) },
+              { label: 'مناشئ معتمدة', value: String(uniqueOriginsCount || 1) },
+              {
+                label: 'العملة المعتمدة',
+                value: settings.currency === 'USD' ? 'USD' : 'IQD',
+              },
+            ].map((stat, idx) => (
+              <motion.div
+                key={stat.label}
+                initial={{ opacity: 0, y: 12 }}
+                whileInView={{ opacity: 1, y: 0 }}
+                viewport={{ once: true, amount: 0.3 }}
+                transition={{ duration: 0.45, delay: idx * 0.05, ease: APPLE_EASE }}
+                className="flex flex-col items-center justify-center py-6 text-center"
+              >
+                <span className="font-mono text-2xl font-bold tabular-nums text-[#171717] md:text-3xl">
+                  {stat.value}
+                </span>
+                <span className="mt-1 text-xs text-[#6B6760]">{stat.label}</span>
+              </motion.div>
+            ))}
+          </div>
+        </section>
+
+        {/* Dynamic Categories Showcase */}
         {categories.length > 0 && (
           <section id="categories" className="mx-auto max-w-7xl px-4 py-16 sm:px-6 lg:px-8">
             <motion.div
@@ -598,10 +680,10 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
               whileInView={{ opacity: 1, y: 0 }}
               viewport={{ once: true, amount: 0.25 }}
               transition={{ duration: 0.6, ease: APPLE_EASE }}
-              className="mb-8 flex items-end justify-between border-b border-[#E2DFD9] pb-4"
+              className="mb-8 flex flex-wrap items-end justify-between gap-4 border-b border-[#E2DFD9] pb-4"
             >
               <div>
-                <h2 className="font-display text-3xl font-bold text-[#171717]">الأقسام</h2>
+                <h2 className="font-display text-3xl font-bold text-[#171717] md:text-4xl">الأقسام</h2>
                 <p className="mt-1 text-sm text-[#6B6760]">
                   اختر القسم لاستعراض المقاسات والتصاميم المتوفرة
                 </p>
@@ -610,7 +692,7 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
                 <button
                   type="button"
                   onClick={() => setSelectedCategoryId('all')}
-                  className="text-xs font-medium text-[#1E1D1B] underline underline-offset-4 transition-opacity hover:opacity-70"
+                  className="rounded-full border border-[#D4D0C8] bg-white px-4 py-1.5 text-xs font-medium text-[#1E1D1B] transition hover:bg-[#1E1D1B] hover:text-white"
                 >
                   عرض جميع الأقسام
                 </button>
@@ -632,32 +714,39 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
                       delay: Math.min(idx * 0.06, 0.24),
                       ease: APPLE_EASE,
                     }}
-                    whileHover={{ y: -4 }}
+                    whileHover={{ y: -5 }}
                     whileTap={{ scale: 0.985 }}
                     onClick={() => {
                       setSelectedCategoryId(active ? 'all' : cat.id);
                       document.getElementById('catalog')?.scrollIntoView({ behavior: 'smooth' });
                     }}
-                    className="group relative overflow-hidden bg-[#ECEAE4] text-right shadow-sm transition-shadow duration-300 hover:shadow-lg"
+                    className={`group relative overflow-hidden rounded-2xl bg-white text-right transition-shadow duration-300 ${
+                      active
+                        ? 'ring-2 ring-[var(--store-accent,#1E1D1B)] shadow-lg'
+                        : 'shadow-[0_2px_12px_rgba(0,0,0,0.04)] hover:shadow-xl'
+                    }`}
                   >
                     <div
                       className={
                         categories.length === 1
                           ? 'h-80 w-full overflow-hidden'
-                          : 'aspect-[4/3] w-full overflow-hidden'
+                          : 'aspect-[4/3] w-full overflow-hidden bg-[#EDEBE5]'
                       }
                     >
                       <SafeImage
                         src={cat.imageUrl}
                         alt={cat.name}
-                        className="h-full w-full object-cover transition duration-700 ease-out group-hover:scale-[1.06]"
+                        className="h-full w-full object-cover transition duration-700 ease-out group-hover:scale-[1.07]"
                       />
                     </div>
-                    <div className="relative bg-white p-4">
-                      <h3 className="text-base font-semibold text-[#171717]">{cat.name}</h3>
-                      {cat.description && (
-                        <p className="mt-1 line-clamp-1 text-xs text-[#6B6760]">{cat.description}</p>
-                      )}
+                    <div className="relative flex items-center justify-between p-4">
+                      <div className="min-w-0">
+                        <h3 className="text-base font-semibold text-[#171717]">{cat.name}</h3>
+                        {cat.description && (
+                          <p className="mt-0.5 line-clamp-1 text-xs text-[#6B6760]">{cat.description}</p>
+                        )}
+                      </div>
+                      <ArrowUpLeft className="h-4 w-4 shrink-0 text-[#7B776F] transition-transform duration-300 group-hover:-translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-[#171717]" />
                       {active && (
                         <motion.span
                           layoutId="active-category-bar"
@@ -695,18 +784,18 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
             className="mb-8 flex flex-col gap-4 border-b border-[#E2DFD9] pb-5 md:flex-row md:items-end md:justify-between"
           >
             <div>
-              <h2 className="font-display text-3xl font-bold text-[#171717]">المجموعات المتوفرة</h2>
+              <h2 className="font-display text-3xl font-bold text-[#171717] md:text-4xl">المجموعات المتوفرة</h2>
               <p className="mt-1 text-xs text-[#6B6760]">{catalogSubtitle}</p>
             </div>
 
             <div className="relative w-full md:w-80">
-              <Search className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6B6760]" />
+              <Search className="pointer-events-none absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6B6760]" />
               <input
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="ابحث بالاسم، القياس، SKU أو الباركود..."
-                className="w-full border border-[#D4D0C8] bg-white py-2.5 pl-4 pr-10 text-sm transition-colors focus:border-[var(--store-accent,#1E1D1B)] focus:outline-none"
+                className="w-full rounded-full border border-[#D4D0C8] bg-white py-2.5 pl-4 pr-10 text-sm shadow-sm transition-colors focus:border-[var(--store-accent,#1E1D1B)] focus:outline-none"
               />
             </div>
           </motion.div>
@@ -714,11 +803,11 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
           {loading ? (
             <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
               {[1, 2, 3].map((n) => (
-                <div key={n} className="animate-pulse bg-[#ECEAE4]">
+                <div key={n} className="animate-pulse overflow-hidden rounded-2xl bg-[#EDEBE5]">
                   <div className="aspect-[4/3] w-full bg-[#E2DFD9]" />
-                  <div className="space-y-2 p-4">
-                    <div className="h-3 w-1/3 bg-[#D4D0C8]" />
-                    <div className="h-5 w-2/3 bg-[#D4D0C8]" />
+                  <div className="space-y-2 p-5">
+                    <div className="h-3 w-1/3 rounded bg-[#D4D0C8]" />
+                    <div className="h-5 w-2/3 rounded bg-[#D4D0C8]" />
                   </div>
                 </div>
               ))}
@@ -727,7 +816,7 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
             <motion.div
               initial={{ opacity: 0, y: 14 }}
               animate={{ opacity: 1, y: 0 }}
-              className="border border-[#E2DFD9] bg-white px-6 py-16 text-center"
+              className="rounded-2xl border border-[#E2DFD9] bg-white px-6 py-16 text-center shadow-sm"
             >
               <p className="text-base font-medium text-[#171717]">لا توجد منتجات مطابقة للعرض حالياً</p>
               <p className="mt-2 text-xs text-[#6B6760]">
@@ -737,7 +826,7 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
               </p>
             </motion.div>
           ) : (
-            <div className="grid grid-cols-1 gap-x-6 gap-y-10 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="grid grid-cols-1 gap-x-6 gap-y-8 sm:grid-cols-2 lg:grid-cols-3">
               {filteredProducts.map((product, index) => {
                 const pricing = showPrices ? activePricingMap[product.id] ?? null : null;
                 const hasVisiblePrice = Boolean(showPrices && pricing && pricing.pricePerMeter > 0);
@@ -752,16 +841,17 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
                         delay: Math.min((index % 3) * 0.06, 0.18),
                         ease: APPLE_EASE,
                       }}
-                      whileHover={{ y: -5 }}
+                      whileHover={{ y: -6 }}
                       onClick={() => handleProductClick(product)}
-                      className="group flex cursor-pointer flex-col bg-white shadow-sm transition-shadow duration-300 hover:shadow-xl"
+                      className="group flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-[#ECEAE4] bg-white shadow-[0_2px_14px_rgba(0,0,0,0.035)] transition-shadow duration-300 hover:shadow-[0_18px_40px_-14px_rgba(0,0,0,0.16)]"
                     >
-                      <div className="aspect-[4/3] w-full overflow-hidden bg-[#ECEAE4]">
+                      <div className="relative aspect-[4/3] w-full overflow-hidden bg-[#EDEBE5]">
                         <SafeImage
                           src={product.imageUrls[0]}
                           alt={product.name}
-                          className="h-full w-full object-cover transition duration-700 ease-out group-hover:scale-[1.06]"
+                          className="h-full w-full object-cover transition duration-700 ease-out group-hover:scale-[1.07]"
                         />
+                        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/35 to-transparent opacity-0 transition-opacity duration-300 group-hover:opacity-100" />
                       </div>
                       <div className="flex flex-1 flex-col justify-between p-5">
                         <div>
@@ -769,7 +859,7 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
                             {product.origin} · {product.dimensions} ·{' '}
                             {AVAILABILITY_LABELS[product.availability]}
                           </p>
-                          <h3 className="mt-1.5 text-lg font-semibold text-[#171717] transition-colors group-hover:text-[var(--store-accent,#1E1D1B)]">
+                          <h3 className="mt-1.5 text-lg font-semibold leading-snug text-[#171717] transition-colors group-hover:text-[var(--store-accent,#1E1D1B)]">
                             {product.name}
                           </h3>
                           <p className="mt-1 font-mono text-[11px] text-[#807C74]" dir="ltr">
@@ -777,10 +867,10 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
                           </p>
                         </div>
 
-                        <div className="mt-4 flex items-center justify-between border-t border-[#ECEAE4] pt-3.5">
+                        <div className="mt-4 flex items-center justify-between border-t border-[#F0EDE7] pt-3.5">
                           {hasVisiblePrice && pricing ? (
                             <div>
-                              <span className="block font-mono text-base font-semibold tabular-nums text-[#171717]">
+                              <span className="block font-mono text-base font-bold tabular-nums text-[#171717]">
                                 {formatCurrencyAmount(pricing.pricePerMeter, settings.currency)}{' '}
                                 <span className="text-xs font-normal text-[#6B6760]">/ م²</span>
                               </span>
@@ -790,7 +880,7 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
                               </span>
                             </div>
                           ) : (
-                            <span className="flex items-center gap-1.5 text-xs font-medium text-[#1E1D1B]">
+                            <span className="flex items-center gap-1.5 text-xs font-semibold text-[#1E1D1B]">
                               {isBranchMode ? (
                                 'اطلب عبر الفرع'
                               ) : (
@@ -801,8 +891,8 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
                               )}
                             </span>
                           )}
-                          <span className="inline-flex items-center gap-1 text-xs text-[#6B6760] transition-all duration-300 group-hover:-translate-x-1 group-hover:text-[#171717]">
-                            التفاصيل ←
+                          <span className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[#F2F0EC] text-[#171717] transition duration-300 group-hover:bg-[var(--store-accent,#1E1D1B)] group-hover:text-white">
+                            <ArrowUpLeft className="h-4 w-4" />
                           </span>
                         </div>
                       </div>
@@ -827,8 +917,8 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
         )}
 
         {/* Policies Band */}
-        <section id="policies" className="border-t border-[#E2DFD9] bg-[#ECEAE4]/60 py-14">
-          <div className="mx-auto grid max-w-7xl grid-cols-1 gap-8 px-4 sm:px-6 md:grid-cols-3 lg:px-8">
+        <section id="policies" className="border-t border-[#E2DFD9] bg-[#F2F0EB] py-16">
+          <div className="mx-auto grid max-w-7xl grid-cols-1 gap-6 px-4 sm:px-6 md:grid-cols-3 lg:px-8">
             {[
               { title: 'سياسة التوصيل', body: settings.deliveryPolicy },
               { title: 'سياسة الاستبدال', body: settings.exchangePolicy },
@@ -840,16 +930,17 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
                 whileInView={{ opacity: 1, y: 0 }}
                 viewport={{ once: true, amount: 0.25 }}
                 transition={{ duration: 0.55, delay: idx * 0.08, ease: APPLE_EASE }}
+                className="rounded-2xl border border-[#E2DFD9] bg-white p-6"
               >
                 <h3 className="text-sm font-semibold text-[#171717]">{item.title}</h3>
-                <p className="mt-2 text-xs leading-relaxed text-[#4A4741]">{item.body}</p>
+                <p className="mt-2.5 text-xs leading-relaxed text-[#4A4741]">{item.body}</p>
               </motion.div>
             ))}
           </div>
         </section>
 
         {/* Clean Architectural Footer (Zero Root Owner link!) */}
-        <footer id="contact" className="border-t border-[#2E2C28] bg-[#171614] py-14 text-[#E2DFD9]">
+        <footer id="contact" className="border-t border-[#262420] bg-[#11100E] py-16 text-[#E2DFD9]">
           <motion.div
             initial={{ opacity: 0, y: 18 }}
             whileInView={{ opacity: 1, y: 0 }}
@@ -859,20 +950,26 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
           >
             <div>
               <h4 className="font-display text-2xl font-bold text-white">{settings.storeName}</h4>
-              <p className="mt-2 text-xs leading-relaxed text-[#B5B0A6]">{settings.description}</p>
+              <p className="mt-2.5 text-xs leading-relaxed text-[#B5B0A6]">{settings.description}</p>
             </div>
             <div className="space-y-2.5 text-xs">
               <h5 className="font-semibold text-white">معلومات التواصل</h5>
               {(isBranchMode && branch?.phone ? branch.phone : settings.phone) && (
                 <p className="flex items-center gap-2 font-mono tabular-nums" dir="ltr">
-                  <Phone className="h-3.5 w-3.5" />
+                  <Phone className="h-3.5 w-3.5 text-[#C8A97E]" />
                   {isBranchMode && branch?.phone ? branch.phone : settings.phone}
                 </p>
               )}
               {(isBranchMode && branch?.address ? branch.address : settings.address) && (
                 <p className="flex items-center gap-2">
-                  <MapPin className="h-3.5 w-3.5 shrink-0" />
+                  <MapPin className="h-3.5 w-3.5 shrink-0 text-[#C8A97E]" />
                   {isBranchMode && branch?.address ? branch.address : settings.address}
+                </p>
+              )}
+              {settings.workingHours && (
+                <p className="flex items-center gap-2 text-[#CFCAC2]">
+                  <Clock className="h-3.5 w-3.5 shrink-0 text-[#C8A97E]" />
+                  {settings.workingHours}
                 </p>
               )}
               {(isBranchMode && branch?.mapUrl ? branch.mapUrl : settings.mapUrl) && (
@@ -914,7 +1011,7 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
             </div>
             <div className="space-y-2 text-xs">
               <h5 className="font-semibold text-white">بوابات العمل</h5>
-              <div className="flex flex-col items-start gap-2">
+              <div className="flex flex-col items-start gap-2.5">
                 <button
                   type="button"
                   onClick={() => onNavigate('/admin')}
@@ -932,7 +1029,7 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
               </div>
             </div>
           </motion.div>
-          <div className="mx-auto mt-10 max-w-7xl border-t border-[#2E2C28] px-4 pt-6 text-xs text-[#8E8A82] sm:px-6 lg:px-8">
+          <div className="mx-auto mt-10 max-w-7xl border-t border-[#262420] px-4 pt-6 text-xs text-[#8E8A82] sm:px-6 lg:px-8">
             © {new Date().getFullYear()} {settings.storeName} — جميع الحقوق محفوظة.
           </div>
         </footer>
@@ -941,9 +1038,11 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
           product={selectedProduct}
           pricing={selectedProduct ? activePricingMap[selectedProduct.id] ?? null : null}
           showPrices={showPrices}
+          allowWhatsAppWhenPricesShown={settings.allowWhatsAppWhenPricesShown !== false}
           currency={settings.currency}
           whatsappNumber={activeWhatsapp}
           isBranchMode={isBranchMode}
+          branchSlug={isBranchMode ? branch?.slug ?? null : null}
           branchLabel={branch?.name}
           onClose={() => setSelectedProduct(null)}
           onAddToCart={isBranchMode ? handleAddBranchToCart : addToCart}
@@ -964,6 +1063,9 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
           showPrices={showPrices}
           currency={settings.currency}
           ordersEnabled={settings.ordersEnabled}
+          deliveryFee={isBranchMode ? 0 : settings.deliveryFee}
+          freeDeliveryThreshold={isBranchMode ? 0 : settings.freeDeliveryThreshold}
+          whatsappNumber={activeWhatsapp}
         />
       </div>
     </MotionConfig>

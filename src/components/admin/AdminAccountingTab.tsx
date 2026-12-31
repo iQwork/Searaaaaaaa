@@ -3,7 +3,7 @@ import { doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Printer } from 'lucide-react';
 import { auth, db, writeAuditLog } from '../../firebase';
-import { adjustInventoryWithLedger } from '../../services/firestoreService';
+import { adjustInventoryWithLedger, settleInvoicePayment } from '../../services/firestoreService';
 import type {
   ExpenseCategory,
   ExpenseRecord,
@@ -19,6 +19,7 @@ import type {
 import {
   EXPENSE_CATEGORY_LABELS,
   exportToCsv,
+  formatCurrencyAmount,
   formatDate,
   formatDateTime,
   formatIQD,
@@ -67,6 +68,10 @@ export function AdminAccountingTab({
   const [settleSupId, setSettleSupId] = useState<string | null>(null);
   const [settleAmount, setSettleAmount] = useState<number>(0);
 
+  // Settle customer invoice debt state
+  const [settleInvId, setSettleInvId] = useState<string | null>(null);
+  const [settleInvAmount, setSettleInvAmount] = useState<number>(0);
+
   // Purchase form
   const [purSupId, setPurSupId] = useState('');
   const [purProdId, setPurProdId] = useState('');
@@ -95,14 +100,25 @@ export function AdminAccountingTab({
       .filter((t) => t.type === 'purchase_payment')
       .reduce((s, t) => s + Number(t.amount || 0), 0);
     const supplierDebts = suppliers.reduce((s, sp) => s + Number(sp.balanceDue || 0), 0);
+    const customerReceivables = invoices.reduce((s, inv) => s + Number(inv.remainingAmount || 0), 0);
     const grossProfit = revenue - cogs;
     const netProfit = grossProfit - totalExpenses;
     const cashBalance =
       transactions.filter((t) => t.direction === 'in').reduce((s, t) => s + t.amount, 0) -
       transactions.filter((t) => t.direction === 'out').reduce((s, t) => s + t.amount, 0);
 
-    return { revenue, cogs, grossProfit, totalExpenses, netProfit, purchasePayments, supplierDebts, cashBalance };
-  }, [transactions, expenses, suppliers]);
+    return {
+      revenue,
+      cogs,
+      grossProfit,
+      totalExpenses,
+      netProfit,
+      purchasePayments,
+      supplierDebts,
+      customerReceivables,
+      cashBalance,
+    };
+  }, [transactions, expenses, suppliers, invoices]);
 
   // Daily / Monthly / Yearly Sales Breakdown from real orders
   const periodSales = useMemo(() => {
@@ -382,10 +398,11 @@ export function AdminAccountingTab({
               { label: 'رصيد الصندوق (التدفق النقدي)', val: pnl.cashBalance },
               { label: 'المدفوع للموردين', val: pnl.purchasePayments },
               { label: 'ديون الموردين المتبقية', val: pnl.supplierDebts },
+              { label: 'ذمم العملاء المتبقية (آجل)', val: pnl.customerReceivables },
             ].map((k) => (
               <div key={k.label} className="border border-[#E2DFD9] bg-white p-4">
                 <p className="text-xs text-[#6B6760]">{k.label}</p>
-                <p className="mt-1 font-mono text-lg font-bold tabular-nums">{formatIQD(k.val)}</p>
+                <p className="mt-1 font-mono text-lg font-bold tabular-nums">{formatCurrencyAmount(k.val, settings.currency)}</p>
               </div>
             ))}
           </div>
@@ -599,14 +616,27 @@ export function AdminAccountingTab({
                 </tbody>
               </table>
               <div className="mt-5 flex justify-end">
-                <div className="w-64 space-y-1.5 text-xs">
-                  <div className="flex justify-between"><span>المجموع:</span><span className="font-mono">{formatIQD(previewInvoice.subtotal)}</span></div>
-                  <div className="flex justify-between"><span>الخصم:</span><span className="font-mono">{formatIQD(previewInvoice.discount)}</span></div>
-                  <div className="flex justify-between border-t border-[#E2DFD9] pt-1.5 text-sm font-bold"><span>الإجمالي النهائي:</span><span className="font-mono">{formatIQD(previewInvoice.finalTotal)}</span></div>
-                  <div className="flex justify-between"><span>المدفوع:</span><span className="font-mono">{formatIQD(previewInvoice.paidAmount)}</span></div>
-                  <div className="flex justify-between text-red-700"><span>المتبقي:</span><span className="font-mono">{formatIQD(previewInvoice.remainingAmount)}</span></div>
+                <div className="w-72 space-y-1.5 text-xs">
+                  <div className="flex justify-between"><span>المجموع:</span><span className="font-mono">{formatCurrencyAmount(previewInvoice.subtotal, settings.currency)}</span></div>
+                  <div className="flex justify-between"><span>الخصم:</span><span className="font-mono">{formatCurrencyAmount(previewInvoice.discount, settings.currency)}</span></div>
+                  {Number(settings.taxPercent || 0) > 0 && (
+                    <div className="flex justify-between text-[#6B6760]">
+                      <span>ضريبة مرجعية ({settings.taxPercent}%):</span>
+                      <span className="font-mono">
+                        {formatCurrencyAmount((previewInvoice.finalTotal * Number(settings.taxPercent || 0)) / 100, settings.currency)}
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex justify-between border-t border-[#E2DFD9] pt-1.5 text-sm font-bold"><span>الإجمالي النهائي:</span><span className="font-mono">{formatCurrencyAmount(previewInvoice.finalTotal, settings.currency)}</span></div>
+                  <div className="flex justify-between"><span>المدفوع:</span><span className="font-mono">{formatCurrencyAmount(previewInvoice.paidAmount, settings.currency)}</span></div>
+                  <div className="flex justify-between text-red-700"><span>المتبقي:</span><span className="font-mono">{formatCurrencyAmount(previewInvoice.remainingAmount, settings.currency)}</span></div>
                 </div>
               </div>
+              {settings.invoiceFooterNote && (
+                <p className="mt-5 border-t border-[#E2DFD9] pt-3 text-center text-[11px] text-[#6B6760]">
+                  {settings.invoiceFooterNote}
+                </p>
+              )}
               <div className="no-print mt-6 flex gap-2">
                 <button type="button" onClick={() => window.print()} className="flex items-center gap-1.5 bg-[#1E1D1B] px-5 py-2 text-xs text-white">
                   <Printer className="h-3.5 w-3.5" /> طباعة الفاتورة
@@ -626,24 +656,82 @@ export function AdminAccountingTab({
                   <th className="p-3">الإجمالي</th>
                   <th className="p-3">المدفوع</th>
                   <th className="p-3">المتبقي</th>
-                  <th className="p-3">معاينة / طباعة</th>
+                  <th className="p-3">إجراءات</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E2DFD9]">
                 {invoices.map((inv) => (
-                  <tr key={inv.id}>
-                    <td className="p-3 font-mono font-medium" dir="ltr">{inv.invoiceNumber}</td>
-                    <td className="p-3 font-mono text-[11px] whitespace-nowrap text-[#6B6760]">{formatDate(inv.createdAt)}</td>
-                    <td className="p-3">{inv.customerName}</td>
-                    <td className="p-3 font-mono tabular-nums">{formatIQD(inv.finalTotal)}</td>
-                    <td className="p-3 font-mono tabular-nums">{formatIQD(inv.paidAmount)}</td>
-                    <td className="p-3 font-mono tabular-nums text-red-700">{formatIQD(inv.remainingAmount)}</td>
-                    <td className="p-3">
-                      <button type="button" onClick={() => setPreviewInvoice(inv)} className="border border-[#D4D0C8] px-3 py-1">
-                        عرض وطباعة
-                      </button>
-                    </td>
-                  </tr>
+                  <React.Fragment key={inv.id}>
+                    <tr>
+                      <td className="p-3 font-mono font-medium" dir="ltr">{inv.invoiceNumber}</td>
+                      <td className="p-3 font-mono text-[11px] whitespace-nowrap text-[#6B6760]">{formatDate(inv.createdAt)}</td>
+                      <td className="p-3">{inv.customerName}</td>
+                      <td className="p-3 font-mono tabular-nums">{formatCurrencyAmount(inv.finalTotal, settings.currency)}</td>
+                      <td className="p-3 font-mono tabular-nums">{formatCurrencyAmount(inv.paidAmount, settings.currency)}</td>
+                      <td className="p-3 font-mono tabular-nums text-red-700">{formatCurrencyAmount(inv.remainingAmount, settings.currency)}</td>
+                      <td className="p-3">
+                        <div className="flex flex-wrap gap-1.5">
+                          <button type="button" onClick={() => setPreviewInvoice(inv)} className="border border-[#D4D0C8] px-3 py-1 hover:bg-[#FAF9F6]">
+                            عرض وطباعة
+                          </button>
+                          {inv.remainingAmount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSettleInvId(settleInvId === inv.id ? null : inv.id);
+                                setSettleInvAmount(inv.remainingAmount);
+                              }}
+                              className="border border-[#1E1D1B] px-3 py-1 font-medium hover:bg-[#1E1D1B] hover:text-white"
+                            >
+                              تحصيل دفعة
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                    {settleInvId === inv.id && (
+                      <tr className="bg-[#FAF9F6]">
+                        <td colSpan={7} className="p-3">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span>مبلغ التحصيل للفاتورة <strong className="font-mono" dir="ltr">{inv.invoiceNumber}</strong>:</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={inv.remainingAmount}
+                              value={settleInvAmount}
+                              onChange={(e) => setSettleInvAmount(Math.max(0, Number(e.target.value) || 0))}
+                              className="w-36 border border-[#D4D0C8] bg-white px-2.5 py-1.5 font-mono text-xs"
+                            />
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await settleInvoicePayment({
+                                    invoiceId: inv.id,
+                                    invoiceNumber: inv.invoiceNumber,
+                                    branchId: inv.branchId,
+                                    customerName: inv.customerName,
+                                    currentPaid: inv.paidAmount,
+                                    finalTotal: inv.finalTotal,
+                                    paymentAmount: settleInvAmount,
+                                    actorRole,
+                                  });
+                                  setSettleInvId(null);
+                                  onNotify(`تم تسجيل دفعة للفاتورة ${inv.invoiceNumber} وإضافتها إلى الصندوق.`);
+                                  await onRefresh();
+                                } catch (err) {
+                                  onNotify(err instanceof Error ? err.message : 'تعذر تسجيل الدفعة.');
+                                }
+                              }}
+                              className="bg-[#1E1D1B] px-4 py-1.5 text-xs text-white"
+                            >
+                              تأكيد التحصيل
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
                 ))}
               </tbody>
             </table>

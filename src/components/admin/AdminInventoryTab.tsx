@@ -11,12 +11,16 @@ import type {
 import { adjustInventoryWithLedger } from '../../services/firestoreService';
 import { exportToCsv, formatDateTime, sanitizeDocId } from '../../utils/ceramic';
 
+import { ScanLine } from 'lucide-react';
+
 interface Props {
   products: ProductRecord[];
   warehouses: WarehouseRecord[];
   inventory: InventoryRecord[];
   movements: InventoryMovementRecord[];
+  lowStockThreshold?: number;
   actorRole: 'root_owner' | 'main_admin';
+  onOpenScanner?: () => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string) => void;
 }
@@ -36,7 +40,9 @@ export function AdminInventoryTab({
   warehouses,
   inventory,
   movements,
+  lowStockThreshold = 20,
   actorRole,
+  onOpenScanner,
   onRefresh,
   onNotify,
 }: Props) {
@@ -190,7 +196,20 @@ export function AdminInventoryTab({
       </div>
 
       {/* Stock Adjustment Form */}
-      <form onSubmit={handleAdjust} className="grid grid-cols-1 gap-3 border border-[#E2DFD9] bg-white p-5 md:grid-cols-6">
+      <div className="space-y-3 border border-[#E2DFD9] bg-white p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold">إضافة / تعديل رصيد منتج في المخزون</h3>
+          {onOpenScanner && (
+            <button
+              type="button"
+              onClick={onOpenScanner}
+              className="flex items-center gap-1.5 bg-[#1E1D1B] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#35332E]"
+            >
+              <ScanLine className="h-3.5 w-3.5" /> مسح باركود الكاميرا
+            </button>
+          )}
+        </div>
+        <form onSubmit={handleAdjust} className="grid grid-cols-1 gap-3 md:grid-cols-6">
         <select value={prodId || products[0]?.id || ''} onChange={(e) => setProdId(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm">
           {products.map((p) => (
             <option key={p.id} value={p.id}>{p.name} ({p.dimensions})</option>
@@ -225,9 +244,10 @@ export function AdminInventoryTab({
           className="border border-[#D4D0C8] px-3 py-2 text-sm"
         />
         <button type="submit" disabled={busy || products.length === 0} className="bg-[#1E1D1B] py-2 text-sm font-medium text-white disabled:opacity-50">
-          تسجيل الحركة
+          {busy ? 'جارٍ الحفظ...' : 'تسجيل الحركة'}
         </button>
-      </form>
+        </form>
+      </div>
 
       {/* Current Stock Table */}
       <div className="overflow-x-auto border border-[#E2DFD9] bg-white">
@@ -283,19 +303,25 @@ export function AdminInventoryTab({
             </tr>
           </thead>
           <tbody className="divide-y divide-[#E2DFD9]">
-            {filteredInventory.map((inv) => (
-              <tr key={inv.id}>
-                <td className="p-3 text-[#6B6760]">{warehouseMap[inv.warehouseId]?.name || inv.warehouseId}</td>
-                <td className="p-3 font-medium">{productsMap[inv.productId]?.name || inv.productId}</td>
-                <td className="p-3 font-mono text-sm font-semibold tabular-nums">{inv.cartonsAvailable}</td>
-                <td className="p-3 font-mono tabular-nums text-[#6B6760]">{inv.cartonsReserved}</td>
-                <td className="p-3 font-mono tabular-nums">{inv.totalSqmAvailable} م²</td>
-                <td className="p-3 font-mono tabular-nums">{inv.totalPiecesAvailable}</td>
-                <td className="p-3 font-mono tabular-nums text-red-700">{inv.cartonsDamaged}</td>
-                <td className="p-3 font-mono tabular-nums">{inv.cartonsReturned}</td>
-                <td className="p-3 font-mono text-[11px] whitespace-nowrap text-[#6B6760]">{formatDateTime(inv.updatedAt)}</td>
-              </tr>
-            ))}
+            {filteredInventory.map((inv) => {
+              const isLow = inv.cartonsAvailable <= lowStockThreshold;
+              return (
+                <tr key={inv.id} className={isLow ? 'bg-amber-50/60' : ''}>
+                  <td className="p-3 text-[#6B6760]">{warehouseMap[inv.warehouseId]?.name || inv.warehouseId}</td>
+                  <td className="p-3 font-medium">
+                    {productsMap[inv.productId]?.name || inv.productId}
+                    {isLow && <span className="mr-2 text-[10px] font-semibold text-amber-800">(مخزون منخفض)</span>}
+                  </td>
+                  <td className="p-3 font-mono text-sm font-semibold tabular-nums">{inv.cartonsAvailable}</td>
+                  <td className="p-3 font-mono tabular-nums text-[#6B6760]">{inv.cartonsReserved}</td>
+                  <td className="p-3 font-mono tabular-nums">{inv.totalSqmAvailable} م²</td>
+                  <td className="p-3 font-mono tabular-nums">{inv.totalPiecesAvailable}</td>
+                  <td className="p-3 font-mono tabular-nums text-red-700">{inv.cartonsDamaged}</td>
+                  <td className="p-3 font-mono tabular-nums">{inv.cartonsReturned}</td>
+                  <td className="p-3 font-mono text-[11px] whitespace-nowrap text-[#6B6760]">{formatDateTime(inv.updatedAt)}</td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>

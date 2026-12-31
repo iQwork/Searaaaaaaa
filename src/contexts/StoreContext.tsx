@@ -1,10 +1,9 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   collection,
   doc,
-  getDoc,
-  getDocs,
   limit,
+  onSnapshot,
   query,
   where,
 } from 'firebase/firestore';
@@ -27,13 +26,24 @@ export const DEFAULT_SETTINGS: SystemSettingsRecord = {
     'معرض متخصص في استيراد وتجهيز أرقى ألواح البورسلان والسيراميك المعماري بمقاسات كبيرة، مع منظومة تجهيز فوري وتوزيع للفروع في عموم العراق.',
   logoUrl: '',
   accentColor: '#1E1D1B',
+  heroTitle: 'مجموعات البورسلان الإيطالي والإسباني',
+  heroSubtitle: 'ألواح معمارية بمقاسات كبيرة، تشطيبات مطفية ولامعة، وحاسبة دقيقة للمساحات والكارتونات.',
+  heroImageUrl: '',
+  heroCtaText: 'تصفح المجموعات',
   whatsappNumber: DEFAULT_WHATSAPP_NUMBER,
   phone: DEFAULT_WHATSAPP_NUMBER,
   address: 'بغداد — شارع السعدون',
+  workingHours: 'يومياً من 9 صباحاً حتى 9 مساءً',
   mapUrl: '',
   instagramUrl: '',
   facebookUrl: '',
   currency: 'IQD',
+  deliveryFee: 0,
+  freeDeliveryThreshold: 0,
+  taxPercent: 0,
+  invoiceFooterNote: 'شكراً لتعاملكم مع قصر السيراميك — يُرجى فحص الكمية والمقاس عند الاستلام.',
+  lowStockThreshold: 20,
+  allowWhatsAppWhenPricesShown: true,
   deliveryPolicy: 'تجهيز وشحن لكافة المحافظات العراقية خلال 24 إلى 72 ساعة.',
   returnPolicy: 'إرجاع الكارتونات السليمة وغير المفتوحة خلال 7 أيام.',
   exchangePolicy: 'الاستبدال متاح بنفس الدفعة المتوفرة خلال 14 يوماً.',
@@ -71,86 +81,147 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [cart, setCart] = useState<CartItem[]>([]);
+  const [subVersion, setSubVersion] = useState(0);
 
-  const loadCatalog = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      // 1. Fetch global settings first (determines whether productPricing is allowed by rules)
-      let resolvedSettings = DEFAULT_SETTINGS;
-      try {
-        const sSnap = await getDoc(doc(db, 'systemSettings', 'global'));
-        if (sSnap.exists()) {
-          resolvedSettings = {
-            ...DEFAULT_SETTINGS,
-            ...(sSnap.data() as SystemSettingsRecord),
-          };
-        }
-      } catch {
-        // Fallback to safe defaults before admin initializes settings
-      }
-      setSettings(resolvedSettings);
+  const pricingReadyRef = useRef(false);
+  const isPrivileged = role === 'root_owner' || role === 'main_admin';
 
-      // 2. Fetch visible categories (or all if admin/owner)
-      const isPrivileged = role === 'root_owner' || role === 'main_admin';
-      const catQ = isPrivileged
-        ? query(collection(db, 'categories'), limit(60))
-        : query(collection(db, 'categories'), where('isVisible', '==', true), limit(60));
-      const catSnap = await getDocs(catQ);
-      const cats = catSnap.docs
-        .map((d) => ({ id: d.id, ...(d.data() as Omit<CategoryRecord, 'id'>) }))
-        .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
-      setCategories(cats);
-
-      // 3. Fetch published products (or all if admin/owner)
-      const prodQ = isPrivileged
-        ? query(collection(db, 'products'), limit(120))
-        : query(collection(db, 'products'), where('isPublished', '==', true), limit(120));
-      const prodSnap = await getDocs(prodQ);
-      const prods = prodSnap.docs.map((d) => ({
-        id: d.id,
-        ...(d.data() as Omit<ProductRecord, 'id'>),
-      }));
-      setProducts(prods);
-
-      // 4. Fetch ads
-      const adsQ = isPrivileged
-        ? query(collection(db, 'advertisements'), limit(40))
-        : query(collection(db, 'advertisements'), where('isActive', '==', true), limit(40));
-      const adsSnap = await getDocs(adsQ);
-      const adList = adsSnap.docs
-        .map((d) => ({ id: d.id, ...(d.data() as Omit<AdvertisementRecord, 'id'>) }))
-        .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
-      setAds(adList);
-
-      // 5. Fetch productPricing ONLY if privileged OR main store prices are globally visible
-      // Server-side rules enforce this even if client attempts otherwise.
-      if (isPrivileged || resolvedSettings.showMainStorePrices) {
-        try {
-          const priceSnap = await getDocs(query(collection(db, 'productPricing'), limit(120)));
-          const map: Record<string, ProductPricingRecord> = {};
-          for (const d of priceSnap.docs) {
-            map[d.id] = d.data() as ProductPricingRecord;
-          }
-          setPricingMap(map);
-        } catch {
-          setPricingMap({});
-        }
-      } else {
-        setPricingMap({});
-        setCart([]);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذر تحميل بيانات المعرض حالياً.');
-    } finally {
-      setLoading(false);
+  // Keep global document accent variable live across every page without refresh
+  useEffect(() => {
+    const accent = settings.accentColor && /^#[0-9a-fA-F]{6}$/.test(settings.accentColor.trim())
+      ? settings.accentColor.trim()
+      : '#1E1D1B';
+    document.documentElement.style.setProperty('--store-accent', accent);
+    if (settings.storeName) {
+      document.title = `${settings.storeName} — منظومة تجارة السيراميك والبورسلان`;
     }
-  }, [role]);
+  }, [settings.accentColor, settings.storeName]);
 
+  // Real-time listener for systemSettings/global (zero refresh propagation!)
   useEffect(() => {
     if (!authReady) return;
-    void loadCatalog();
-  }, [authReady, loadCatalog]);
+    setError(null);
+    const unsubSettings = onSnapshot(
+      doc(db, 'systemSettings', 'global'),
+      (snap) => {
+        if (snap.exists()) {
+          setSettings({
+            ...DEFAULT_SETTINGS,
+            ...(snap.data() as SystemSettingsRecord),
+          });
+        } else {
+          setSettings(DEFAULT_SETTINGS);
+        }
+        setLoading(false);
+      },
+      () => {
+        setSettings(DEFAULT_SETTINGS);
+        setLoading(false);
+      }
+    );
+    return () => unsubSettings();
+  }, [authReady, subVersion]);
+
+  // Real-time listeners for categories, products, and advertisements
+  useEffect(() => {
+    if (!authReady) return;
+
+    const catQ = isPrivileged
+      ? query(collection(db, 'categories'), limit(80))
+      : query(collection(db, 'categories'), where('isVisible', '==', true), limit(80));
+    const unsubCats = onSnapshot(
+      catQ,
+      (snap) => {
+        const cats = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<CategoryRecord, 'id'>) }))
+          .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+        setCategories(cats);
+      },
+      (err) => setError(err.message)
+    );
+
+    const prodQ = isPrivileged
+      ? query(collection(db, 'products'), limit(150))
+      : query(collection(db, 'products'), where('isPublished', '==', true), limit(150));
+    const unsubProds = onSnapshot(
+      prodQ,
+      (snap) => {
+        setProducts(
+          snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<ProductRecord, 'id'>),
+          }))
+        );
+      },
+      (err) => setError(err.message)
+    );
+
+    const adsQ = isPrivileged
+      ? query(collection(db, 'advertisements'), limit(50))
+      : query(collection(db, 'advertisements'), where('isActive', '==', true), limit(50));
+    const unsubAds = onSnapshot(
+      adsQ,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<AdvertisementRecord, 'id'>) }))
+          .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+        setAds(list);
+      },
+      () => setAds([])
+    );
+
+    return () => {
+      unsubCats();
+      unsubProds();
+      unsubAds();
+    };
+  }, [authReady, isPrivileged, subVersion]);
+
+  // Real-time listener for productPricing — strictly subscribed ONLY when authorized or globally shown
+  useEffect(() => {
+    if (!authReady) return;
+    const canReadPricing = isPrivileged || settings.showMainStorePrices;
+    if (!canReadPricing) {
+      setPricingMap({});
+      setCart([]);
+      pricingReadyRef.current = false;
+      return;
+    }
+
+    const unsubPricing = onSnapshot(
+      query(collection(db, 'productPricing'), limit(150)),
+      (snap) => {
+        const map: Record<string, ProductPricingRecord> = {};
+        for (const d of snap.docs) {
+          map[d.id] = d.data() as ProductPricingRecord;
+        }
+        setPricingMap(map);
+        pricingReadyRef.current = true;
+      },
+      () => {
+        setPricingMap({});
+      }
+    );
+
+    return () => unsubPricing();
+  }, [authReady, isPrivileged, settings.showMainStorePrices, subVersion]);
+
+  // Keep cart item prices synchronized with live pricing updates
+  useEffect(() => {
+    if (!settings.showMainStorePrices) return;
+    setCart((prev) =>
+      prev.length === 0
+        ? prev
+        : prev.map((item) => ({
+            ...item,
+            pricing: pricingMap[item.product.id] ?? item.pricing,
+          }))
+    );
+  }, [pricingMap, settings.showMainStorePrices]);
+
+  const refreshCatalog = useCallback(async () => {
+    setSubVersion((v) => v + 1);
+  }, []);
 
   const addToCart = useCallback(
     (product: ProductRecord, saleUnit: SaleUnit, quantity: number) => {
@@ -202,7 +273,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         updateCartQty,
         removeFromCart,
         clearCart,
-        refreshCatalog: loadCatalog,
+        refreshCatalog,
       }}
     >
       {children}
