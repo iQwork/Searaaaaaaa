@@ -1,0 +1,1254 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { deleteDoc, doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { Edit3, QrCode, Search, Trash2, ChevronDown, ChevronUp } from 'lucide-react';
+import { db, writeAuditLog } from '../../firebase';
+import type {
+  AdPlacement,
+  AdvertisementRecord,
+  AuditLogRecord,
+  BranchPricingRecord,
+  BranchRecord,
+  CustomerRecord,
+  DiscountRecord,
+  OrderRecord,
+  ProductRecord,
+  SystemSettingsRecord,
+} from '../../types/commerce';
+import {
+  formatDateTime,
+  formatIQD,
+  IRAQI_GOVERNORATES,
+  ORDER_STATUS_LABELS,
+  sanitizeDocId,
+  sanitizeHexColor,
+  sanitizeImageUrl,
+} from '../../utils/ceramic';
+import { BranchQrCard } from '../common/CodeWidgets';
+import { SafeImage } from '../common/SafeImage';
+import { BranchPricingEditor } from '../common/BranchPricingEditor';
+
+interface Props {
+  activeSection: 'branches' | 'customers' | 'ads' | 'audit' | 'settings';
+  settings: SystemSettingsRecord;
+  branches: BranchRecord[];
+  products: ProductRecord[];
+  branchPricingMap: Record<string, BranchPricingRecord>;
+  orders: OrderRecord[];
+  branchVisits: Record<string, number>;
+  customers: CustomerRecord[];
+  discounts: DiscountRecord[];
+  ads: AdvertisementRecord[];
+  auditLogs: AuditLogRecord[];
+  actorRole: 'root_owner' | 'main_admin';
+  actorUid: string;
+  canManageBranches: boolean;
+  canManageBranchPricing: boolean;
+  canTogglePrices: boolean;
+  onRefresh: () => Promise<void>;
+  onNotify: (msg: string) => void;
+}
+
+const ACCENT_PRESETS = [
+  { label: 'فحمي معماري', hex: '#1E1D1B' },
+  { label: 'برونز داكن', hex: '#5C4B3B' },
+  { label: 'زيتوني حجري', hex: '#3D483F' },
+  { label: 'كحلي رخامي', hex: '#1E2D3B' },
+  { label: 'طيني عميق', hex: '#6B3E31' },
+];
+
+const AD_PLACEMENT_LABELS: Record<AdPlacement, string> = {
+  home_hero: 'الصفحة الرئيسية (Hero)',
+  top_products: 'أعلى المنتجات',
+  between_products: 'بين المنتجات',
+  inside_categories: 'داخل الأقسام',
+  footer_banner: 'أسفل الصفحة',
+};
+
+export function AdminOperationsTab({
+  activeSection,
+  settings,
+  branches,
+  products,
+  branchPricingMap,
+  orders,
+  branchVisits,
+  customers,
+  discounts,
+  ads,
+  auditLogs,
+  actorRole,
+  actorUid,
+  canManageBranches,
+  canManageBranchPricing,
+  canTogglePrices,
+  onRefresh,
+  onNotify,
+}: Props) {
+  const [custSearch, setCustSearch] = useState('');
+  const [auditSearch, setAuditSearch] = useState('');
+  const [qrBranch, setQrBranch] = useState<BranchRecord | null>(null);
+  const [pricingBranchSlug, setPricingBranchSlug] = useState<string | null>(null);
+
+  // Branch create / edit
+  const [editingBranchSlug, setEditingBranchSlug] = useState<string | null>(null);
+  const [bSlug, setBSlug] = useState('');
+  const [bName, setBName] = useState('');
+  const [bOwner, setBOwner] = useState('');
+  const [bCity, setBCity] = useState('بغداد');
+  const [bPhone, setBPhone] = useState('');
+  const [bAddress, setBAddress] = useState('');
+  const [bMapUrl, setBMapUrl] = useState('');
+  const [bAllowPriceToggle, setBAllowPriceToggle] = useState(false);
+
+  // Customer create / edit notes / expand orders
+  const [cName, setCName] = useState('');
+  const [cPhone, setCPhone] = useState('');
+  const [cGov, setCGov] = useState<string>(IRAQI_GOVERNORATES[0]);
+  const [cAddr, setCAddr] = useState('');
+  const [cNotes, setCNotes] = useState('');
+  const [expandedCustomerId, setExpandedCustomerId] = useState<string | null>(null);
+  const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
+
+  // Ad create / edit
+  const [editingAdId, setEditingAdId] = useState<string | null>(null);
+  const [adTitle, setAdTitle] = useState('');
+  const [adDesc, setAdDesc] = useState('');
+  const [adImg, setAdImg] = useState('');
+  const [adLink, setAdLink] = useState('');
+  const [adPlace, setAdPlace] = useState<AdPlacement>('top_products');
+  const [adStartDate, setAdStartDate] = useState('');
+  const [adEndDate, setAdEndDate] = useState('');
+  const [adSortOrder, setAdSortOrder] = useState(1);
+  const [adShowBranches, setAdShowBranches] = useState(true);
+
+  // Discount create
+  const [discCode, setDiscCode] = useState('');
+  const [discType, setDiscType] = useState<'percent' | 'fixed'>('percent');
+  const [discVal, setDiscVal] = useState(10);
+
+  // Settings draft
+  const [sDraft, setSDraft] = useState<SystemSettingsRecord>(settings);
+
+  useEffect(() => {
+    setSDraft(settings);
+  }, [settings]);
+
+  const filteredCustomers = useMemo(() => {
+    const q = custSearch.trim().toLowerCase();
+    if (!q) return customers;
+    return customers.filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        c.phone.toLowerCase().includes(q) ||
+        c.governorate.toLowerCase().includes(q) ||
+        (c.customerCode || '').toLowerCase().includes(q)
+    );
+  }, [customers, custSearch]);
+
+  const filteredAuditLogs = useMemo(() => {
+    const q = auditSearch.trim().toLowerCase();
+    if (!q) return auditLogs;
+    return auditLogs.filter(
+      (l) =>
+        l.actorEmail.toLowerCase().includes(q) ||
+        l.action.toLowerCase().includes(q) ||
+        l.targetCollection.toLowerCase().includes(q) ||
+        l.targetId.toLowerCase().includes(q) ||
+        l.summary.toLowerCase().includes(q)
+    );
+  }, [auditLogs, auditSearch]);
+
+  const resetBranchForm = () => {
+    setEditingBranchSlug(null);
+    setBSlug('');
+    setBName('');
+    setBOwner('');
+    setBCity('بغداد');
+    setBPhone('');
+    setBAddress('');
+    setBMapUrl('');
+    setBAllowPriceToggle(false);
+  };
+
+  const handleSaveBranch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canManageBranches) {
+      onNotify('ليس لديك صلاحية إدارة الفروع. راجع المبرمج الأعلى.');
+      return;
+    }
+    try {
+      const cleanMap = sanitizeImageUrl(bMapUrl);
+      if (bMapUrl.trim() && !cleanMap) {
+        onNotify('رابط الخريطة غير صالح. استخدم رابط http/https مباشر.');
+        return;
+      }
+
+      if (editingBranchSlug) {
+        await updateDoc(doc(db, 'branches', editingBranchSlug), {
+          name: bName.trim(),
+          ownerName: bOwner.trim(),
+          city: bCity.trim(),
+          phone: bPhone.trim(),
+          address: bAddress.trim(),
+          mapUrl: cleanMap,
+          allowBranchPriceToggle: bAllowPriceToggle,
+          updatedAt: serverTimestamp(),
+        });
+        await writeAuditLog({
+          actorRole,
+          action: 'update_branch',
+          targetCollection: 'branches',
+          targetId: editingBranchSlug,
+          summary: `تعديل بيانات الفرع: ${bName} (صلاحية الأسعار للفرع: ${bAllowPriceToggle ? 'مفعّلة' : 'مقيدة'})`,
+        });
+        onNotify(`تم تحديث بيانات الفرع /branch/${editingBranchSlug}`);
+      } else {
+        const slug = sanitizeDocId(bSlug, 'branch');
+        await setDoc(doc(db, 'branches', slug), {
+          slug,
+          name: bName.trim(),
+          ownerName: bOwner.trim(),
+          city: bCity.trim(),
+          phone: bPhone.trim(),
+          address: bAddress.trim(),
+          mapUrl: cleanMap,
+          isActive: true,
+          hideAllPrices: true,
+          allowBranchPriceToggle: bAllowPriceToggle,
+          assignedProductIds: [],
+          createdBy: actorUid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        await writeAuditLog({
+          actorRole,
+          action: 'create_branch',
+          targetCollection: 'branches',
+          targetId: slug,
+          summary: `إنشاء فرع: ${bName}`,
+        });
+        onNotify(`تم إنشاء الفرع: /branch/${slug}`);
+      }
+      resetBranchForm();
+      await onRefresh();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'فشل حفظ بيانات الفرع.');
+    }
+  };
+
+  const handleToggleBranch = async (b: BranchRecord) => {
+    if (!canManageBranches) {
+      onNotify('ليس لديك صلاحية تعديل حالة الفروع.');
+      return;
+    }
+    await updateDoc(doc(db, 'branches', b.slug), {
+      isActive: !b.isActive,
+      updatedAt: serverTimestamp(),
+    });
+    await writeAuditLog({
+      actorRole,
+      action: b.isActive ? 'disable_branch' : 'enable_branch',
+      targetCollection: 'branches',
+      targetId: b.slug,
+      summary: `${b.isActive ? 'تعطيل' : 'تفعيل'} الفرع: ${b.name}`,
+    });
+    await onRefresh();
+  };
+
+  const handleToggleBranchPricePermission = async (b: BranchRecord) => {
+    if (!canManageBranches) {
+      onNotify('ليس لديك صلاحية تعديل صلاحيات الفروع.');
+      return;
+    }
+    const nextAllow = b.allowBranchPriceToggle !== true;
+    await updateDoc(doc(db, 'branches', b.slug), {
+      allowBranchPriceToggle: nextAllow,
+      updatedAt: serverTimestamp(),
+    });
+    await writeAuditLog({
+      actorRole,
+      action: nextAllow ? 'grant_branch_price_toggle' : 'revoke_branch_price_toggle',
+      targetCollection: 'branches',
+      targetId: b.slug,
+      summary: `${nextAllow ? 'منح' : 'سحب'} صلاحية إظهار/إخفاء الأسعار لصاحب فرع: ${b.name}`,
+      previousValue: String(b.allowBranchPriceToggle === true),
+      newValue: String(nextAllow),
+    });
+    onNotify(
+      nextAllow
+        ? `تم منح صاحب فرع "${b.name}" صلاحية إظهار وإخفاء الأسعار وتعديلها من بوابته.`
+        : `تم سحب صلاحية التحكم بالأسعار من صاحب فرع "${b.name}" — أصبحت للإدارة فقط.`
+    );
+    await onRefresh();
+  };
+
+  const handleDeleteBranch = async (b: BranchRecord) => {
+    if (actorRole !== 'root_owner') return;
+    if (!window.confirm(`حذف الفرع "${b.name}" نهائياً؟`)) return;
+    await deleteDoc(doc(db, 'branches', b.slug));
+    await writeAuditLog({
+      actorRole,
+      action: 'delete_branch',
+      targetCollection: 'branches',
+      targetId: b.slug,
+      summary: `حذف الفرع: ${b.name}`,
+    });
+    onNotify('تم حذف الفرع.');
+    await onRefresh();
+  };
+
+  const handleAddCustomer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const digits = cPhone.replace(/\D/g, '');
+    if (digits.length < 6) {
+      onNotify('يرجى إدخال رقم هاتف صحيح للعميل.');
+      return;
+    }
+    const id = `cust_${digits}`;
+    try {
+      await setDoc(doc(db, 'customers', id), {
+        customerCode: `C-${digits.slice(-6)}`,
+        name: cName.trim(),
+        phone: cPhone.trim(),
+        governorate: cGov,
+        address: cAddr.trim(),
+        mapLocation: '',
+        totalOrders: 0,
+        totalSpent: 0,
+        notes: cNotes.trim(),
+        createdAt: serverTimestamp(),
+      });
+      await writeAuditLog({
+        actorRole,
+        action: 'create_customer',
+        targetCollection: 'customers',
+        targetId: id,
+        summary: `إضافة عميل يدوياً: ${cName}`,
+      });
+      setCName('');
+      setCPhone('');
+      setCAddr('');
+      setCNotes('');
+      onNotify('تم حفظ بيانات العميل بنجاح.');
+      await onRefresh();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'فشل إضافة العميل.');
+    }
+  };
+
+  const handleSaveCustomerNote = async (c: CustomerRecord) => {
+    const nextNote = noteDrafts[c.id] ?? c.notes ?? '';
+    await updateDoc(doc(db, 'customers', c.id), {
+      notes: nextNote.trim(),
+    });
+    await writeAuditLog({
+      actorRole,
+      action: 'update_customer_notes',
+      targetCollection: 'customers',
+      targetId: c.id,
+      summary: `تحديث ملاحظات العميل: ${c.name}`,
+    });
+    onNotify('تم حفظ ملاحظات العميل.');
+    await onRefresh();
+  };
+
+  const resetAdForm = () => {
+    setEditingAdId(null);
+    setAdTitle('');
+    setAdDesc('');
+    setAdImg('');
+    setAdLink('');
+    setAdPlace('top_products');
+    setAdStartDate('');
+    setAdEndDate('');
+    setAdSortOrder(ads.length + 1);
+    setAdShowBranches(true);
+  };
+
+  const handleSaveAd = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const imgUrl = sanitizeImageUrl(adImg);
+    if (!imgUrl) {
+      onNotify('أدخل رابط صورة إعلان صحيح (https://...).');
+      return;
+    }
+    const cleanLink = sanitizeImageUrl(adLink);
+    if (adLink.trim() && !cleanLink) {
+      onNotify('رابط الوجهة غير صالح (يجب أن يبدأ بـ https:// أو http://).');
+      return;
+    }
+    try {
+      if (editingAdId) {
+        await updateDoc(doc(db, 'advertisements', editingAdId), {
+          title: adTitle.trim(),
+          description: adDesc.trim(),
+          imageUrl: imgUrl,
+          linkUrl: cleanLink,
+          placement: adPlace,
+          startDate: adStartDate,
+          endDate: adEndDate,
+          showInBranches: adShowBranches,
+          sortOrder: Math.max(0, Number(adSortOrder) || 0),
+        });
+        await writeAuditLog({
+          actorRole,
+          action: 'update_ad',
+          targetCollection: 'advertisements',
+          targetId: editingAdId,
+          summary: `تعديل إعلان: ${adTitle}`,
+        });
+        onNotify('تم تحديث الإعلان.');
+      } else {
+        const id = `ad_${Date.now()}`;
+        await setDoc(doc(db, 'advertisements', id), {
+          title: adTitle.trim(),
+          description: adDesc.trim(),
+          imageUrl: imgUrl,
+          linkUrl: cleanLink,
+          placement: adPlace,
+          startDate: adStartDate,
+          endDate: adEndDate,
+          isActive: true,
+          showInBranches: adShowBranches,
+          sortOrder: Math.max(0, Number(adSortOrder) || ads.length + 1),
+          createdAt: serverTimestamp(),
+        });
+        await writeAuditLog({
+          actorRole,
+          action: 'create_ad',
+          targetCollection: 'advertisements',
+          targetId: id,
+          summary: `نشر إعلان: ${adTitle}`,
+        });
+        onNotify('تم نشر الإعلان.');
+      }
+      resetAdForm();
+      await onRefresh();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'فشل حفظ الإعلان.');
+    }
+  };
+
+  const handleAddDiscount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const code = sanitizeDocId(discCode, 'PROMO').toUpperCase();
+    await setDoc(doc(db, 'discounts', code), {
+      code,
+      type: discType,
+      value: Math.max(0, Number(discVal) || 0),
+      isActive: true,
+      createdAt: serverTimestamp(),
+    });
+    await writeAuditLog({
+      actorRole,
+      action: 'create_discount',
+      targetCollection: 'discounts',
+      targetId: code,
+      summary: `إنشاء رمز خصم: ${code} (${discType === 'percent' ? `${discVal}%` : formatIQD(discVal)})`,
+    });
+    setDiscCode('');
+    onNotify(`تم حفظ رمز الخصم: ${code}`);
+    await onRefresh();
+  };
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanLogo = sanitizeImageUrl(sDraft.logoUrl);
+    if (sDraft.logoUrl?.trim() && !cleanLogo) {
+      onNotify('رابط الشعار غير صالح. استخدم رابط http/https مباشر.');
+      return;
+    }
+    const cleanMap = sanitizeImageUrl(sDraft.mapUrl);
+    const cleanIg = sanitizeImageUrl(sDraft.instagramUrl);
+    const cleanFb = sanitizeImageUrl(sDraft.facebookUrl);
+
+    const payload: Record<string, unknown> = {
+      storeName: sDraft.storeName.trim() || 'قصر السيراميك',
+      storeTagline: (sDraft.storeTagline || '').trim(),
+      description: (sDraft.description || '').trim(),
+      logoUrl: cleanLogo,
+      accentColor: sanitizeHexColor(sDraft.accentColor, '#1E1D1B'),
+      whatsappNumber: sDraft.whatsappNumber.trim() || '07737734961',
+      phone: (sDraft.phone || '').trim(),
+      address: (sDraft.address || '').trim(),
+      mapUrl: cleanMap,
+      instagramUrl: cleanIg,
+      facebookUrl: cleanFb,
+      currency: (sDraft.currency || 'IQD').trim().slice(0, 10),
+      deliveryPolicy: (sDraft.deliveryPolicy || '').trim(),
+      returnPolicy: (sDraft.returnPolicy || '').trim(),
+      exchangePolicy: (sDraft.exchangePolicy || '').trim(),
+      showMainStorePrices: canTogglePrices ? sDraft.showMainStorePrices : settings.showMainStorePrices,
+      showProducts: sDraft.showProducts,
+      adsEnabled: sDraft.adsEnabled !== false,
+      ordersEnabled: sDraft.ordersEnabled,
+      updatedAt: serverTimestamp(),
+    };
+
+    try {
+      await setDoc(doc(db, 'systemSettings', 'global'), payload, { merge: true });
+      await writeAuditLog({
+        actorRole,
+        action: 'update_settings',
+        targetCollection: 'systemSettings',
+        targetId: 'global',
+        summary: `تحديث إعدادات المتجر (الأسعار: ${payload.showMainStorePrices ? 'ظاهرة' : 'واتساب'}، المنتجات: ${payload.showProducts ? 'ظاهرة' : 'مخفية'}، الإعلانات: ${payload.adsEnabled ? 'مفعّلة' : 'موقوفة'}، الطلبات: ${payload.ordersEnabled ? 'مفعّلة' : 'موقوفة'})`,
+        previousValue: `prices=${settings.showMainStorePrices},products=${settings.showProducts},ads=${settings.adsEnabled !== false},orders=${settings.ordersEnabled}`,
+        newValue: `prices=${payload.showMainStorePrices},products=${payload.showProducts},ads=${payload.adsEnabled},orders=${payload.ordersEnabled}`,
+      });
+      onNotify('تم حفظ إعدادات المتجر بنجاح وتطبيقها مباشرة على المتجر الرئيسي.');
+      await onRefresh();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'فشل حفظ إعدادات المتجر.');
+    }
+  };
+
+  if (activeSection === 'branches') {
+    return (
+      <div className="space-y-6">
+        {canManageBranches && (
+          <form onSubmit={handleSaveBranch} className="space-y-3 border border-[#E2DFD9] bg-white p-5">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold">
+                {editingBranchSlug ? `تعديل الفرع: /branch/${editingBranchSlug}` : 'إضافة فرع جديد'}
+              </h3>
+              {editingBranchSlug && (
+                <button type="button" onClick={resetBranchForm} className="text-xs underline">
+                  إلغاء التعديل
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
+              <input
+                required
+                disabled={Boolean(editingBranchSlug)}
+                placeholder="الرابط (مثال: ali)"
+                value={bSlug}
+                onChange={(e) => setBSlug(e.target.value)}
+                dir="ltr"
+                className="border border-[#D4D0C8] px-3 py-2 text-sm disabled:bg-[#F7F6F3]"
+              />
+              <input required placeholder="اسم الفرع" value={bName} onChange={(e) => setBName(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm" />
+              <input required placeholder="اسم صاحب الفرع" value={bOwner} onChange={(e) => setBOwner(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm" />
+              <input placeholder="المدينة" value={bCity} onChange={(e) => setBCity(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm" />
+            </div>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
+              <input placeholder="رقم الهاتف" value={bPhone} onChange={(e) => setBPhone(e.target.value)} dir="ltr" className="border border-[#D4D0C8] px-3 py-2 text-sm" />
+              <input placeholder="العنوان النصي" value={bAddress} onChange={(e) => setBAddress(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm" />
+              <input placeholder="رابط الخريطة (URL)" value={bMapUrl} onChange={(e) => setBMapUrl(e.target.value)} dir="ltr" className="border border-[#D4D0C8] px-3 py-2 text-sm" />
+              <button type="submit" className="bg-[#1E1D1B] py-2 text-sm font-medium text-white hover:bg-[#35332E]">
+                {editingBranchSlug ? 'حفظ التعديلات' : 'إضافة فرع'}
+              </button>
+            </div>
+            <label className="inline-flex cursor-pointer items-center gap-2 pt-1 text-xs text-[#4A4741]">
+              <input
+                type="checkbox"
+                checked={bAllowPriceToggle}
+                onChange={(e) => setBAllowPriceToggle(e.target.checked)}
+                className="h-4 w-4 accent-[#1E1D1B]"
+              />
+              السماح لصاحب هذا الفرع بإظهار/إخفاء الأسعار وتعديل أسعار فرعه من بوابته الخاصة
+            </label>
+          </form>
+        )}
+
+        {qrBranch && (
+          <div className="flex flex-col items-center">
+            <BranchQrCard branchName={qrBranch.name} url={`${window.location.origin}/branch/${qrBranch.slug}`} />
+            <button type="button" onClick={() => setQrBranch(null)} className="mt-2 text-xs underline">
+              إغلاق
+            </button>
+          </div>
+        )}
+
+        <div className="overflow-x-auto border border-[#E2DFD9] bg-white">
+          <table className="w-full text-right text-xs">
+            <thead className="border-b border-[#E2DFD9] bg-[#FAF9F6] text-[#6B6760]">
+              <tr>
+                <th className="p-3">الفرع</th>
+                <th className="p-3">الرابط والحالة</th>
+                <th className="p-3">الزيارات</th>
+                <th className="p-3">الطلبات</th>
+                <th className="p-3">مكتمل / مرفوض</th>
+                <th className="p-3">إجمالي المبيعات</th>
+                <th className="p-3">إجراءات</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E2DFD9]">
+              {branches.map((b) => {
+                const bOrders = orders.filter((o) => o.branchId === b.slug);
+                const delivered = bOrders.filter((o) => o.status === 'delivered').length;
+                const rejected = bOrders.filter((o) => o.status === 'rejected' || o.status === 'cancelled').length;
+                const sales = bOrders.reduce((s, o) => s + Number(o.finalTotal || 0), 0);
+                return (
+                  <tr key={b.slug} className={!b.isActive ? 'bg-[#FAF9F6] opacity-70' : ''}>
+                    <td className="p-3">
+                      <p className="font-medium">{b.name}</p>
+                      <p className="text-[11px] text-[#6B6760]">{b.ownerName}{b.city ? ` · ${b.city}` : ''}{b.phone ? ` · ${b.phone}` : ''}</p>
+                    </td>
+                    <td className="p-3">
+                      <p className="font-mono" dir="ltr">/branch/{b.slug}</p>
+                      <p className="text-[11px] text-[#6B6760]">
+                        {b.isActive ? 'نشط' : 'معطّل'} · {b.hideAllPrices ? 'أسعار مخفية' : 'أسعار ظاهرة'} ·{' '}
+                        {b.allowBranchPriceToggle === true ? 'يحق للفرع تعديل العرض' : 'التحكم للإدارة فقط'}
+                      </p>
+                    </td>
+                    <td className="p-3 font-mono tabular-nums">{branchVisits[b.slug] || 0}</td>
+                    <td className="p-3 font-mono tabular-nums">{bOrders.length}</td>
+                    <td className="p-3 font-mono tabular-nums">{delivered} / {rejected}</td>
+                    <td className="p-3 font-mono tabular-nums">{formatIQD(sales)}</td>
+                    <td className="p-3">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {canManageBranchPricing && (
+                          <button
+                            type="button"
+                            onClick={() => setPricingBranchSlug(pricingBranchSlug === b.slug ? null : b.slug)}
+                            className={`border px-2.5 py-1 text-[11px] font-medium ${
+                              pricingBranchSlug === b.slug
+                                ? 'border-[#1E1D1B] bg-[#1E1D1B] text-white'
+                                : 'border-[#1E1D1B] text-[#171717] hover:bg-[#FAF9F6]'
+                            }`}
+                          >
+                            الأسعار
+                          </button>
+                        )}
+                        <button type="button" onClick={() => setQrBranch(b)} className="flex items-center gap-1 border border-[#D4D0C8] px-2 py-1">
+                          <QrCode className="h-3.5 w-3.5" /> QR
+                        </button>
+                        {canManageBranches && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingBranchSlug(b.slug);
+                                setBSlug(b.slug);
+                                setBName(b.name);
+                                setBOwner(b.ownerName);
+                                setBCity(b.city || '');
+                                setBPhone(b.phone || '');
+                                setBAddress(b.address || '');
+                                setBMapUrl(b.mapUrl || '');
+                                setBAllowPriceToggle(b.allowBranchPriceToggle === true);
+                                window.scrollTo({ top: 0, behavior: 'smooth' });
+                              }}
+                              className="border border-[#D4D0C8] p-1 hover:bg-[#F7F6F3]"
+                              title="تعديل"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleBranchPricePermission(b)}
+                              className={`border px-2 py-1 text-[11px] ${
+                                b.allowBranchPriceToggle === true
+                                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                                  : 'border-[#D4D0C8] text-[#4A4741] hover:bg-[#F7F6F3]'
+                              }`}
+                            >
+                              {b.allowBranchPriceToggle === true ? 'سحب صلاحية الأسعار' : 'منح صلاحية الأسعار'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleBranch(b)}
+                              className="border border-[#D4D0C8] px-2 py-1 hover:bg-[#F7F6F3]"
+                            >
+                              {b.isActive ? 'تعطيل' : 'تفعيل'}
+                            </button>
+                          </>
+                        )}
+                        {actorRole === 'root_owner' && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteBranch(b)}
+                            className="border border-red-200 p-1 text-red-700 hover:bg-red-50"
+                            title="حذف نهائي"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+              {branches.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="p-8 text-center text-[#6B6760]">
+                    لا توجد فروع مضافة حتى الآن.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {canManageBranchPricing && pricingBranchSlug && (() => {
+          const targetBranch = branches.find((b) => b.slug === pricingBranchSlug);
+          if (!targetBranch) return null;
+          return (
+            <div className="space-y-3 border-t-2 border-[#1E1D1B] pt-5">
+              <div className="flex items-center justify-between">
+                <h4 className="text-sm font-semibold">تعديل أسعار فرع: {targetBranch.name}</h4>
+                <button type="button" onClick={() => setPricingBranchSlug(null)} className="text-xs underline">
+                  إغلاق محرر الأسعار
+                </button>
+              </div>
+              <BranchPricingEditor
+                branch={targetBranch}
+                products={products}
+                branchPricingMap={branchPricingMap}
+                currency={settings.currency}
+                actorRole={actorRole}
+                onSaved={onRefresh}
+                onNotify={onNotify}
+              />
+            </div>
+          );
+        })()}
+      </div>
+    );
+  }
+
+  if (activeSection === 'customers') {
+    return (
+      <div className="space-y-5">
+        <form onSubmit={handleAddCustomer} className="grid grid-cols-1 gap-3 border border-[#E2DFD9] bg-white p-5 md:grid-cols-6">
+          <input required placeholder="اسم العميل *" value={cName} onChange={(e) => setCName(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm" />
+          <input required placeholder="رقم الهاتف *" value={cPhone} onChange={(e) => setCPhone(e.target.value)} dir="ltr" className="border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
+          <select value={cGov} onChange={(e) => setCGov(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm">
+            {IRAQI_GOVERNORATES.map((g) => (
+              <option key={g} value={g}>{g}</option>
+            ))}
+          </select>
+          <input placeholder="العنوان" value={cAddr} onChange={(e) => setCAddr(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm" />
+          <input placeholder="ملاحظات" value={cNotes} onChange={(e) => setCNotes(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm" />
+          <button type="submit" className="bg-[#1E1D1B] py-2 text-sm font-medium text-white">إضافة عميل</button>
+        </form>
+
+        <div className="relative max-w-md">
+          <Search className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6B6760]" />
+          <input
+            value={custSearch}
+            onChange={(e) => setCustSearch(e.target.value)}
+            placeholder="بحث برقم الهاتف، الرمز أو اسم العميل..."
+            className="w-full border border-[#D4D0C8] bg-white py-2 pl-3 pr-9 text-sm"
+          />
+        </div>
+
+        <div className="overflow-x-auto border border-[#E2DFD9] bg-white">
+          <table className="w-full text-right text-xs">
+            <thead className="border-b border-[#E2DFD9] bg-[#FAF9F6] text-[#6B6760]">
+              <tr>
+                <th className="p-3">الرمز</th>
+                <th className="p-3">الاسم</th>
+                <th className="p-3">الهاتف</th>
+                <th className="p-3">المحافظة</th>
+                <th className="p-3">عدد الطلبات</th>
+                <th className="p-3">إجمالي المشتريات</th>
+                <th className="p-3">التفاصيل</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E2DFD9]">
+              {filteredCustomers.map((c) => {
+                const isOpen = expandedCustomerId === c.id;
+                const cleanPhone = c.phone.replace(/\D/g, '');
+                const customerOrders = orders.filter((o) => o.phone.replace(/\D/g, '') === cleanPhone);
+                return (
+                  <React.Fragment key={c.id}>
+                    <tr className="hover:bg-[#FAF9F6]">
+                      <td className="p-3 font-mono">{c.customerCode || c.id}</td>
+                      <td className="p-3 font-medium">{c.name}</td>
+                      <td className="p-3 font-mono" dir="ltr">{c.phone}</td>
+                      <td className="p-3">{c.governorate}</td>
+                      <td className="p-3 font-mono tabular-nums">{customerOrders.length || c.totalOrders}</td>
+                      <td className="p-3 font-mono tabular-nums">{formatIQD(c.totalSpent)}</td>
+                      <td className="p-3">
+                        <button
+                          type="button"
+                          onClick={() => setExpandedCustomerId(isOpen ? null : c.id)}
+                          className="flex items-center gap-1 border border-[#D4D0C8] px-2.5 py-1 hover:bg-[#ECEAE4]"
+                        >
+                          {isOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                          السجل والملاحظات
+                        </button>
+                      </td>
+                    </tr>
+                    {isOpen && (
+                      <tr className="bg-[#FAF9F6]">
+                        <td colSpan={7} className="p-4">
+                          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                            <div>
+                              <p className="mb-2 text-xs font-semibold">ملاحظات العميل</p>
+                              <div className="flex gap-2">
+                                <input
+                                  value={noteDrafts[c.id] ?? c.notes ?? ''}
+                                  onChange={(e) =>
+                                    setNoteDrafts((prev) => ({ ...prev, [c.id]: e.target.value }))
+                                  }
+                                  placeholder="أضف ملاحظة حول العميل أو التوصيل..."
+                                  className="flex-1 border border-[#D4D0C8] bg-white px-3 py-1.5 text-xs"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleSaveCustomerNote(c)}
+                                  className="bg-[#1E1D1B] px-3 py-1.5 text-xs text-white"
+                                >
+                                  حفظ
+                                </button>
+                              </div>
+                              {c.address && (
+                                <p className="mt-2 text-[11px] text-[#6B6760]">العنوان: {c.address}</p>
+                              )}
+                            </div>
+                            <div>
+                              <p className="mb-2 text-xs font-semibold">الطلبات السابقة ({customerOrders.length})</p>
+                              {customerOrders.length === 0 ? (
+                                <p className="text-[11px] text-[#6B6760]">لا توجد طلبات مسجلة بهذا الرقم حتى الآن.</p>
+                              ) : (
+                                <ul className="space-y-1.5 text-[11px]">
+                                  {customerOrders.map((o) => (
+                                    <li key={o.id} className="flex items-center justify-between border border-[#E2DFD9] bg-white px-3 py-1.5">
+                                      <span className="font-mono">{o.orderNumber}</span>
+                                      <span>{ORDER_STATUS_LABELS[o.status]}</span>
+                                      <span className="font-mono tabular-nums">{o.finalTotal > 0 ? formatIQD(o.finalTotal) : '—'}</span>
+                                      <span className="text-[#6B6760]">{formatDateTime(o.createdAt)}</span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+                            </div>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
+                );
+              })}
+              {filteredCustomers.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="p-8 text-center text-[#6B6760]">
+                    لا يوجد عملاء مطابقون للبحث.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  }
+
+  if (activeSection === 'ads') {
+    const previewAdUrl = sanitizeImageUrl(adImg);
+    return (
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <div className="space-y-5 lg:col-span-5">
+          <form onSubmit={handleSaveAd} className="space-y-3 border border-[#E2DFD9] bg-white p-5">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold">{editingAdId ? 'تعديل الإعلان' : 'إضافة إعلان / عرض'}</h3>
+              {editingAdId && (
+                <button type="button" onClick={resetAdForm} className="text-xs underline">
+                  إلغاء التعديل
+                </button>
+              )}
+            </div>
+            <input required placeholder="عنوان الإعلان" value={adTitle} onChange={(e) => setAdTitle(e.target.value)} className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
+            <input placeholder="وصف مختصر" value={adDesc} onChange={(e) => setAdDesc(e.target.value)} className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
+            <input required placeholder="رابط صورة الإعلان (URL فقط)" value={adImg} onChange={(e) => setAdImg(e.target.value)} dir="ltr" className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
+            {previewAdUrl && (
+              <div className="overflow-hidden border border-[#E2DFD9] bg-[#FAF9F6]">
+                <SafeImage src={previewAdUrl} alt={adTitle || 'معاينة الإعلان'} className="h-28 w-full object-cover" />
+              </div>
+            )}
+            <input placeholder="رابط عند الضغط (اختياري)" value={adLink} onChange={(e) => setAdLink(e.target.value)} dir="ltr" className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
+            <div className="grid grid-cols-3 gap-2">
+              <select value={adPlace} onChange={(e) => setAdPlace(e.target.value as AdPlacement)} className="col-span-2 border border-[#D4D0C8] px-3 py-2 text-sm">
+                {Object.entries(AD_PLACEMENT_LABELS).map(([k, label]) => (
+                  <option key={k} value={k}>{label}</option>
+                ))}
+              </select>
+              <input
+                type="number"
+                min={0}
+                value={adSortOrder}
+                onChange={(e) => setAdSortOrder(Number(e.target.value))}
+                placeholder="الترتيب"
+                title="ترتيب العرض"
+                className="border border-[#D4D0C8] px-3 py-2 font-mono text-sm"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="mb-1 block text-[11px] text-[#6B6760]">تاريخ البدء (اختياري)</label>
+                <input type="date" value={adStartDate} onChange={(e) => setAdStartDate(e.target.value)} className="w-full border border-[#D4D0C8] px-2.5 py-1.5 font-mono text-xs" />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-[#6B6760]">تاريخ الانتهاء (اختياري)</label>
+                <input type="date" value={adEndDate} onChange={(e) => setAdEndDate(e.target.value)} className="w-full border border-[#D4D0C8] px-2.5 py-1.5 font-mono text-xs" />
+              </div>
+            </div>
+            <label className="flex items-center gap-2 text-xs">
+              <input type="checkbox" checked={adShowBranches} onChange={(e) => setAdShowBranches(e.target.checked)} />
+              إظهار الإعلان داخل روابط الفروع أيضاً
+            </label>
+            <button type="submit" className="w-full bg-[#1E1D1B] py-2 text-sm font-medium text-white">
+              {editingAdId ? 'حفظ تعديلات الإعلان' : 'نشر الإعلان'}
+            </button>
+          </form>
+
+          <form onSubmit={handleAddDiscount} className="space-y-3 border border-[#E2DFD9] bg-white p-5">
+            <h3 className="text-sm font-semibold">إضافة رمز خصم</h3>
+            <input required placeholder="مثال: WELCOME10" value={discCode} onChange={(e) => setDiscCode(e.target.value)} dir="ltr" className="w-full border border-[#D4D0C8] px-3 py-2 font-mono text-sm uppercase" />
+            <div className="grid grid-cols-2 gap-2">
+              <select value={discType} onChange={(e) => setDiscType(e.target.value as 'percent' | 'fixed')} className="border border-[#D4D0C8] px-3 py-2 text-sm">
+                <option value="percent">نسبة مئوية (%)</option>
+                <option value="fixed">مبلغ ثابت (IQD)</option>
+              </select>
+              <input type="number" min={1} value={discVal} onChange={(e) => setDiscVal(Number(e.target.value))} className="border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
+            </div>
+            <button type="submit" className="w-full border border-[#1E1D1B] py-2 text-sm">حفظ رمز الخصم</button>
+          </form>
+        </div>
+
+        <div className="space-y-4 lg:col-span-7">
+          <div className="divide-y divide-[#E2DFD9] border border-[#E2DFD9] bg-white">
+            <div className="flex items-center justify-between px-4 py-3">
+              <span className="text-sm font-semibold">الإعلانات والعروض ({ads.length})</span>
+              <span className="text-[11px] text-[#6B6760]">
+                الحالة العامة: {settings.adsEnabled !== false ? 'مفعّلة' : 'موقوفة من الإعدادات'}
+              </span>
+            </div>
+            {ads.map((a) => (
+              <div key={a.id} className="flex items-center justify-between gap-3 p-4 text-xs">
+                <div className="flex items-center gap-3 min-w-0">
+                  <SafeImage src={a.imageUrl} alt={a.title} className="h-14 w-20 shrink-0 object-cover bg-[#ECEAE4]" />
+                  <div className="min-w-0">
+                    <p className="truncate font-semibold">{a.title}</p>
+                    <p className="text-[#6B6760]">
+                      {AD_PLACEMENT_LABELS[a.placement]} · ترتيب: {a.sortOrder} · {a.isActive ? 'فعال' : 'مخفي'}
+                    </p>
+                    {(a.startDate || a.endDate) && (
+                      <p className="font-mono text-[11px] text-[#6B6760]" dir="ltr">
+                        {a.startDate || '...'} → {a.endDate || '...'}
+                      </p>
+                    )}
+                  </div>
+                </div>
+                <div className="flex shrink-0 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingAdId(a.id);
+                      setAdTitle(a.title);
+                      setAdDesc(a.description || '');
+                      setAdImg(a.imageUrl);
+                      setAdLink(a.linkUrl || '');
+                      setAdPlace(a.placement);
+                      setAdStartDate(a.startDate || '');
+                      setAdEndDate(a.endDate || '');
+                      setAdSortOrder(a.sortOrder);
+                      setAdShowBranches(a.showInBranches);
+                    }}
+                    className="border border-[#D4D0C8] p-1.5"
+                    title="تعديل"
+                  >
+                    <Edit3 className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await updateDoc(doc(db, 'advertisements', a.id), { isActive: !a.isActive });
+                      await onRefresh();
+                    }}
+                    className="border border-[#D4D0C8] px-2.5 py-1"
+                  >
+                    {a.isActive ? 'إخفاء' : 'إظهار'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await deleteDoc(doc(db, 'advertisements', a.id));
+                      await onRefresh();
+                    }}
+                    className="border border-red-200 p-1.5 text-red-700"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+            {ads.length === 0 && (
+              <p className="p-8 text-center text-xs text-[#6B6760]">لا توجد إعلانات مسجلة بعد.</p>
+            )}
+          </div>
+
+          <div className="divide-y divide-[#E2DFD9] border border-[#E2DFD9] bg-white">
+            <div className="px-4 py-3 text-sm font-semibold">رموز الخصم ({discounts.length})</div>
+            {discounts.map((d) => (
+              <div key={d.id} className="flex items-center justify-between px-4 py-3 text-xs">
+                <span className="font-mono font-semibold">{d.code}</span>
+                <span>{d.type === 'percent' ? `${d.value}%` : formatIQD(d.value)}</span>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await updateDoc(doc(db, 'discounts', d.id), { isActive: !d.isActive });
+                      await onRefresh();
+                    }}
+                    className="underline"
+                  >
+                    {d.isActive ? 'تعطيل' : 'تفعيل'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await deleteDoc(doc(db, 'discounts', d.id));
+                      await onRefresh();
+                    }}
+                    className="text-red-700 underline"
+                  >
+                    حذف
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (activeSection === 'audit') {
+    return (
+      <div className="space-y-4">
+        <div className="relative max-w-md">
+          <Search className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6B6760]" />
+          <input
+            value={auditSearch}
+            onChange={(e) => setAuditSearch(e.target.value)}
+            placeholder="بحث في السجل (المستخدم، العملية، المجموعة، المعرّف)..."
+            className="w-full border border-[#D4D0C8] bg-white py-2 pl-3 pr-9 text-sm"
+          />
+        </div>
+        <div className="overflow-x-auto border border-[#E2DFD9] bg-white">
+          <table className="w-full text-right text-xs">
+            <thead className="border-b border-[#E2DFD9] bg-[#FAF9F6] text-[#6B6760]">
+              <tr>
+                <th className="p-3">التاريخ والوقت</th>
+                <th className="p-3">المستخدم</th>
+                <th className="p-3">الصلاحية</th>
+                <th className="p-3">العملية</th>
+                <th className="p-3">الهدف</th>
+                <th className="p-3">الوصف</th>
+                <th className="p-3">التغيير (قبل ← بعد)</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E2DFD9]">
+              {filteredAuditLogs.map((l) => (
+                <tr key={l.id}>
+                  <td className="p-3 font-mono text-[11px] whitespace-nowrap">{formatDateTime(l.createdAt)}</td>
+                  <td className="p-3 font-mono text-[11px]" dir="ltr">{l.actorEmail}</td>
+                  <td className="p-3">{l.actorRole}</td>
+                  <td className="p-3 font-mono text-[11px]" dir="ltr">{l.action}</td>
+                  <td className="p-3 font-mono text-[11px] text-[#6B6760]" dir="ltr">{l.targetCollection}/{l.targetId}</td>
+                  <td className="p-3">{l.summary}</td>
+                  <td className="p-3 font-mono text-[10px] text-[#6B6760]" dir="ltr">
+                    {l.previousValue || l.newValue ? `${l.previousValue || '—'} → ${l.newValue || '—'}` : '—'}
+                  </td>
+                </tr>
+              ))}
+              {filteredAuditLogs.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="p-8 text-center text-[#6B6760]">
+                    لا توجد سجلات مطابقة.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  }
+
+  // Global Store Settings (Complete Section 19 Controls)
+  const previewLogoUrl = sanitizeImageUrl(sDraft.logoUrl);
+  const safeAccent = sanitizeHexColor(sDraft.accentColor, '#1E1D1B');
+
+  return (
+    <form onSubmit={handleSaveSettings} className="max-w-4xl space-y-6 border border-[#E2DFD9] bg-white p-6">
+      <h3 className="font-display text-2xl font-bold">إعدادات المتجر الرئيسية</h3>
+
+      {/* Operational Switches */}
+      <div className="space-y-3 border border-[#1E1D1B] bg-[#FAF9F6] p-4">
+        <p className="text-xs font-semibold text-[#1E1D1B]">مفاتيح التشغيل المركزية</p>
+
+        <label className="flex cursor-pointer items-center justify-between gap-4 border-b border-[#E2DFD9] pb-3">
+          <div>
+            <p className="text-sm font-semibold">إظهار الأسعار في المتجر الرئيسي (Show Main Store Prices)</p>
+            <p className="mt-0.5 text-xs text-[#6B6760]">
+              عند تعطيل هذا الخيار: تختفي الأسعار والسلة من المتجر الرئيسي تماماً، وعند ضغط العميل على أي منتج يُوجَّه مباشرةً إلى واتساب المعرض ({sDraft.whatsappNumber || '07737734961'}).
+            </p>
+          </div>
+          <input
+            type="checkbox"
+            disabled={!canTogglePrices}
+            checked={sDraft.showMainStorePrices}
+            onChange={(e) => setSDraft((d) => ({ ...d, showMainStorePrices: e.target.checked }))}
+            className="h-5 w-5 shrink-0 accent-[#1E1D1B]"
+          />
+        </label>
+
+        <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-3">
+          <label className="flex cursor-pointer items-center justify-between gap-2 border border-[#E2DFD9] bg-white p-3">
+            <span className="text-xs font-medium">إظهار المنتجات للعملاء</span>
+            <input
+              type="checkbox"
+              checked={sDraft.showProducts}
+              onChange={(e) => setSDraft((d) => ({ ...d, showProducts: e.target.checked }))}
+              className="h-4 w-4 accent-[#1E1D1B]"
+            />
+          </label>
+
+          <label className="flex cursor-pointer items-center justify-between gap-2 border border-[#E2DFD9] bg-white p-3">
+            <span className="text-xs font-medium">تفعيل عرض الإعلانات</span>
+            <input
+              type="checkbox"
+              checked={sDraft.adsEnabled !== false}
+              onChange={(e) => setSDraft((d) => ({ ...d, adsEnabled: e.target.checked }))}
+              className="h-4 w-4 accent-[#1E1D1B]"
+            />
+          </label>
+
+          <label className="flex cursor-pointer items-center justify-between gap-2 border border-[#E2DFD9] bg-white p-3">
+            <span className="text-xs font-medium">تفعيل استقبال الطلبات</span>
+            <input
+              type="checkbox"
+              checked={sDraft.ordersEnabled}
+              onChange={(e) => setSDraft((d) => ({ ...d, ordersEnabled: e.target.checked }))}
+              className="h-4 w-4 accent-[#1E1D1B]"
+            />
+          </label>
+        </div>
+      </div>
+
+      {/* Brand Identity & Logo */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div>
+          <label className="mb-1 block text-xs font-medium">اسم المعرض</label>
+          <input value={sDraft.storeName} onChange={(e) => setSDraft((d) => ({ ...d, storeName: e.target.value }))} className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
+        </div>
+        <div>
+          <label className="mb-1 block text-xs font-medium">الشعار الفرعي (Tagline)</label>
+          <input value={sDraft.storeTagline || ''} onChange={(e) => setSDraft((d) => ({ ...d, storeTagline: e.target.value }))} className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
+        </div>
+        <div>
+          <label className="mb-1 block text-xs font-medium">رابط الشعار (URL فقط — بدون Firebase Storage)</label>
+          <input value={sDraft.logoUrl || ''} onChange={(e) => setSDraft((d) => ({ ...d, logoUrl: e.target.value }))} dir="ltr" placeholder="https://example.com/logo.png" className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
+          {previewLogoUrl && (
+            <div className="mt-2 inline-flex items-center gap-2 border border-[#E2DFD9] bg-[#FAF9F6] p-2">
+              <SafeImage src={previewLogoUrl} alt="معاينة الشعار" className="h-10 w-10 object-contain" />
+              <span className="text-[11px] text-[#6B6760]">معاينة الشعار</span>
+            </div>
+          )}
+        </div>
+        <div>
+          <label className="mb-1 block text-xs font-medium">لون الهوية الأساسي (Accent Color)</label>
+          <div className="flex items-center gap-2">
+            <input
+              type="color"
+              value={safeAccent}
+              onChange={(e) => setSDraft((d) => ({ ...d, accentColor: e.target.value }))}
+              className="h-9 w-12 cursor-pointer border border-[#D4D0C8] bg-white p-0.5"
+            />
+            <input
+              value={sDraft.accentColor || '#1E1D1B'}
+              onChange={(e) => setSDraft((d) => ({ ...d, accentColor: e.target.value }))}
+              dir="ltr"
+              className="w-28 border border-[#D4D0C8] px-2.5 py-2 font-mono text-xs"
+            />
+            <div className="flex flex-wrap gap-1">
+              {ACCENT_PRESETS.map((preset) => (
+                <button
+                  key={preset.hex}
+                  type="button"
+                  title={preset.label}
+                  onClick={() => setSDraft((d) => ({ ...d, accentColor: preset.hex }))}
+                  className="border border-[#D4D0C8] px-2 py-1 text-[10px] hover:bg-[#FAF9F6]"
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Contact, Currency & Social Links */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <div>
+          <label className="mb-1 block text-xs font-medium">رقم واتساب الاستفسار</label>
+          <input value={sDraft.whatsappNumber} onChange={(e) => setSDraft((d) => ({ ...d, whatsappNumber: e.target.value }))} dir="ltr" className="w-full border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
+        </div>
+        <div>
+          <label className="mb-1 block text-xs font-medium">رقم الهاتف</label>
+          <input value={sDraft.phone || ''} onChange={(e) => setSDraft((d) => ({ ...d, phone: e.target.value }))} dir="ltr" className="w-full border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
+        </div>
+        <div>
+          <label className="mb-1 block text-xs font-medium">العملة</label>
+          <select
+            value={sDraft.currency || 'IQD'}
+            onChange={(e) => setSDraft((d) => ({ ...d, currency: e.target.value }))}
+            className="w-full border border-[#D4D0C8] px-3 py-2 text-sm"
+          >
+            <option value="IQD">دينار عراقي (IQD)</option>
+            <option value="USD">دولار أمريكي (USD)</option>
+          </select>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div>
+          <label className="mb-1 block text-xs font-medium">العنوان النصي</label>
+          <input value={sDraft.address || ''} onChange={(e) => setSDraft((d) => ({ ...d, address: e.target.value }))} className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
+        </div>
+        <div>
+          <label className="mb-1 block text-xs font-medium">رابط الموقع الجغرافي (Google Maps URL)</label>
+          <input value={sDraft.mapUrl || ''} onChange={(e) => setSDraft((d) => ({ ...d, mapUrl: e.target.value }))} dir="ltr" placeholder="https://maps.google.com/..." className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
+        </div>
+        <div>
+          <label className="mb-1 block text-xs font-medium">رابط إنستغرام</label>
+          <input value={sDraft.instagramUrl || ''} onChange={(e) => setSDraft((d) => ({ ...d, instagramUrl: e.target.value }))} dir="ltr" placeholder="https://instagram.com/..." className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
+        </div>
+        <div>
+          <label className="mb-1 block text-xs font-medium">رابط فيسبوك</label>
+          <input value={sDraft.facebookUrl || ''} onChange={(e) => setSDraft((d) => ({ ...d, facebookUrl: e.target.value }))} dir="ltr" placeholder="https://facebook.com/..." className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
+        </div>
+      </div>
+
+      <div>
+        <label className="mb-1 block text-xs font-medium">وصف المعرض</label>
+        <textarea rows={2} value={sDraft.description || ''} onChange={(e) => setSDraft((d) => ({ ...d, description: e.target.value }))} className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
+      </div>
+
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+        <div>
+          <label className="mb-1 block text-xs font-medium">سياسة التوصيل</label>
+          <textarea rows={3} value={sDraft.deliveryPolicy || ''} onChange={(e) => setSDraft((d) => ({ ...d, deliveryPolicy: e.target.value }))} className="w-full border border-[#D4D0C8] px-3 py-2 text-xs" />
+        </div>
+        <div>
+          <label className="mb-1 block text-xs font-medium">سياسة الاستبدال</label>
+          <textarea rows={3} value={sDraft.exchangePolicy || ''} onChange={(e) => setSDraft((d) => ({ ...d, exchangePolicy: e.target.value }))} className="w-full border border-[#D4D0C8] px-3 py-2 text-xs" />
+        </div>
+        <div>
+          <label className="mb-1 block text-xs font-medium">سياسة الإرجاع</label>
+          <textarea rows={3} value={sDraft.returnPolicy || ''} onChange={(e) => setSDraft((d) => ({ ...d, returnPolicy: e.target.value }))} className="w-full border border-[#D4D0C8] px-3 py-2 text-xs" />
+        </div>
+      </div>
+
+      <button type="submit" className="bg-[#1E1D1B] px-8 py-2.5 text-sm font-medium text-white hover:bg-[#35332E]">
+        حفظ الإعدادات
+      </button>
+    </form>
+  );
+}

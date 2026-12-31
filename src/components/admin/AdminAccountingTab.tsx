@@ -1,0 +1,848 @@
+import React, { useMemo, useState } from 'react';
+import { doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Printer } from 'lucide-react';
+import { auth, db, writeAuditLog } from '../../firebase';
+import { adjustInventoryWithLedger } from '../../services/firestoreService';
+import type {
+  ExpenseCategory,
+  ExpenseRecord,
+  FinancialTxRecord,
+  InvoiceRecord,
+  OrderRecord,
+  ProductRecord,
+  PurchaseRecord,
+  SupplierRecord,
+  SystemSettingsRecord,
+  WarehouseRecord,
+} from '../../types/commerce';
+import {
+  EXPENSE_CATEGORY_LABELS,
+  exportToCsv,
+  formatDate,
+  formatDateTime,
+  formatIQD,
+} from '../../utils/ceramic';
+import { SafeImage } from '../common/SafeImage';
+
+interface Props {
+  settings: SystemSettingsRecord;
+  products: ProductRecord[];
+  warehouses: WarehouseRecord[];
+  orders: OrderRecord[];
+  suppliers: SupplierRecord[];
+  purchases: PurchaseRecord[];
+  expenses: ExpenseRecord[];
+  invoices: InvoiceRecord[];
+  transactions: FinancialTxRecord[];
+  actorRole: 'root_owner' | 'main_admin';
+  onRefresh: () => Promise<void>;
+  onNotify: (msg: string) => void;
+}
+
+export function AdminAccountingTab({
+  settings,
+  products,
+  warehouses,
+  orders,
+  suppliers,
+  purchases,
+  expenses,
+  invoices,
+  transactions,
+  actorRole,
+  onRefresh,
+  onNotify,
+}: Props) {
+  const [sub, setSub] = useState<'pnl' | 'reports' | 'invoices' | 'suppliers' | 'expenses'>('pnl');
+  const [previewInvoice, setPreviewInvoice] = useState<InvoiceRecord | null>(null);
+
+  // Supplier form
+  const [supName, setSupName] = useState('');
+  const [supCompany, setSupCompany] = useState('');
+  const [supPhone, setSupPhone] = useState('');
+  const [supCountry, setSupCountry] = useState('إيطاليا');
+
+  // Settle supplier debt state
+  const [settleSupId, setSettleSupId] = useState<string | null>(null);
+  const [settleAmount, setSettleAmount] = useState<number>(0);
+
+  // Purchase form
+  const [purSupId, setPurSupId] = useState('');
+  const [purProdId, setPurProdId] = useState('');
+  const [purWhId, setPurWhId] = useState(warehouses[0]?.id || 'main_warehouse');
+  const [purCartons, setPurCartons] = useState(50);
+  const [purUnitCost, setPurUnitCost] = useState(24000);
+  const [purTransport, setPurTransport] = useState(150000);
+  const [purPaid, setPurPaid] = useState(0);
+
+  // Expense form
+  const [expCat, setExpCat] = useState<ExpenseCategory>('rent');
+  const [expTitle, setExpTitle] = useState('');
+  const [expAmount, setExpAmount] = useState(0);
+  const [expNote, setExpNote] = useState('');
+
+  // True Profit & Loss Separation (never treat revenue as net profit!)
+  const pnl = useMemo(() => {
+    const revenue = transactions
+      .filter((t) => t.type === 'sale_revenue' || t.type === 'customer_payment')
+      .reduce((s, t) => s + Number(t.amount || 0), 0);
+    const cogs = transactions
+      .filter((t) => t.type === 'cogs')
+      .reduce((s, t) => s + Number(t.amount || 0), 0);
+    const totalExpenses = expenses.reduce((s, e) => s + Number(e.amount || 0), 0);
+    const purchasePayments = transactions
+      .filter((t) => t.type === 'purchase_payment')
+      .reduce((s, t) => s + Number(t.amount || 0), 0);
+    const supplierDebts = suppliers.reduce((s, sp) => s + Number(sp.balanceDue || 0), 0);
+    const grossProfit = revenue - cogs;
+    const netProfit = grossProfit - totalExpenses;
+    const cashBalance =
+      transactions.filter((t) => t.direction === 'in').reduce((s, t) => s + t.amount, 0) -
+      transactions.filter((t) => t.direction === 'out').reduce((s, t) => s + t.amount, 0);
+
+    return { revenue, cogs, grossProfit, totalExpenses, netProfit, purchasePayments, supplierDebts, cashBalance };
+  }, [transactions, expenses, suppliers]);
+
+  // Daily / Monthly / Yearly Sales Breakdown from real orders
+  const periodSales = useMemo(() => {
+    const now = new Date();
+    const todayStr = now.toISOString().slice(0, 10);
+    const monthStr = now.toISOString().slice(0, 7);
+    const yearStr = String(now.getFullYear());
+
+    let dailyTotal = 0;
+    let dailyCount = 0;
+    let monthlyTotal = 0;
+    let monthlyCount = 0;
+    let yearlyTotal = 0;
+    let yearlyCount = 0;
+
+    for (const o of orders) {
+      if (o.status === 'rejected' || o.status === 'cancelled') continue;
+      const d = o.createdAt?.toDate?.();
+      if (!d) continue;
+      const iso = d.toISOString();
+      const total = Number(o.finalTotal || 0);
+      if (iso.startsWith(todayStr)) {
+        dailyTotal += total;
+        dailyCount += 1;
+      }
+      if (iso.startsWith(monthStr)) {
+        monthlyTotal += total;
+        monthlyCount += 1;
+      }
+      if (iso.startsWith(yearStr)) {
+        yearlyTotal += total;
+        yearlyCount += 1;
+      }
+    }
+
+    return { dailyTotal, dailyCount, monthlyTotal, monthlyCount, yearlyTotal, yearlyCount };
+  }, [orders]);
+
+  // Best-selling & Least-selling products from real orders
+  const productPerformance = useMemo(() => {
+    const stats: Record<string, { name: string; sku: string; cartons: number; sqm: number; revenue: number; ordersCount: number }> = {};
+    for (const p of products) {
+      stats[p.id] = { name: p.name, sku: p.sku, cartons: 0, sqm: 0, revenue: 0, ordersCount: 0 };
+    }
+    for (const o of orders) {
+      if (o.status === 'rejected' || o.status === 'cancelled') continue;
+      for (const it of o.itemsSummary) {
+        if (!stats[it.productId]) {
+          stats[it.productId] = { name: it.name, sku: it.sku, cartons: 0, sqm: 0, revenue: 0, ordersCount: 0 };
+        }
+        stats[it.productId].cartons += Number(it.cartons || 0);
+        stats[it.productId].sqm += Number(it.sqm || 0);
+        stats[it.productId].revenue += Number(it.lineTotal || 0);
+        stats[it.productId].ordersCount += 1;
+      }
+    }
+    const list = Object.values(stats);
+    const best = [...list].sort((a, b) => b.cartons - a.cartons).slice(0, 8);
+    const least = [...list].sort((a, b) => a.cartons - b.cartons).slice(0, 8);
+    return { best, least };
+  }, [products, orders]);
+
+  const chartData = useMemo(
+    () => [
+      { name: 'الإيرادات', value: pnl.revenue },
+      { name: 'تكلفة البضاعة', value: pnl.cogs },
+      { name: 'إجمالي الربح', value: Math.max(0, pnl.grossProfit) },
+      { name: 'المصروفات', value: pnl.totalExpenses },
+      { name: 'صافي الربح', value: Math.max(0, pnl.netProfit) },
+    ],
+    [pnl]
+  );
+
+  // Branch revenue breakdown
+  const branchSales = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const o of orders) {
+      if (o.status === 'rejected' || o.status === 'cancelled') continue;
+      map[o.branchId] = (map[o.branchId] || 0) + Number(o.finalTotal || 0);
+    }
+    return Object.entries(map).map(([branchId, total]) => ({
+      name: branchId === 'main_store' ? 'المتجر الرئيسي' : branchId,
+      total,
+    }));
+  }, [orders]);
+
+  const handleAddSupplier = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const id = `sup_${Date.now()}`;
+    await setDoc(doc(db, 'suppliers', id), {
+      name: supName.trim(),
+      company: supCompany.trim(),
+      phone: supPhone.trim(),
+      country: supCountry.trim(),
+      balanceDue: 0,
+      notes: '',
+      createdAt: serverTimestamp(),
+    });
+    setSupName('');
+    setSupCompany('');
+    setSupPhone('');
+    onNotify('تمت إضافة المورد بنجاح.');
+    await onRefresh();
+  };
+
+  const handleSettleDebt = async (sup: SupplierRecord) => {
+    const uid = auth.currentUser?.uid;
+    if (!uid) return;
+    const pay = Math.max(0, Number(settleAmount) || 0);
+    if (pay <= 0) {
+      onNotify('أدخل مبلغ تسديد أكبر من صفر.');
+      return;
+    }
+    const nextBalance = Math.max(0, Number(sup.balanceDue || 0) - pay);
+    await updateDoc(doc(db, 'suppliers', sup.id), {
+      balanceDue: nextBalance,
+    });
+    await setDoc(doc(db, 'financialTransactions', `tx_settle_${Date.now()}`), {
+      type: 'purchase_payment',
+      direction: 'out',
+      amount: pay,
+      referenceId: sup.id,
+      branchId: 'main_store',
+      description: `تسديد دفعة دين للمورد ${sup.name}`,
+      createdBy: uid,
+      createdAt: serverTimestamp(),
+    });
+    await writeAuditLog({
+      actorRole,
+      action: 'settle_supplier_debt',
+      targetCollection: 'suppliers',
+      targetId: sup.id,
+      summary: `تسديد ${formatIQD(pay)} للمورد ${sup.name}`,
+      previousValue: String(sup.balanceDue),
+      newValue: String(nextBalance),
+    });
+    setSettleSupId(null);
+    setSettleAmount(0);
+    onNotify(`تم تسجيل دفعة للمورد ${sup.name} وتحديث الرصيد المتبقي.`);
+    await onRefresh();
+  };
+
+  const handleAddPurchase = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const uid = auth.currentUser?.uid;
+    if (!uid) return;
+    const sup = suppliers.find((s) => s.id === (purSupId || suppliers[0]?.id));
+    const prod = products.find((p) => p.id === (purProdId || products[0]?.id));
+    if (!sup || !prod) {
+      onNotify('يرجى اختيار مورد ومنتج.');
+      return;
+    }
+    const totalCost = purCartons * purUnitCost + purTransport;
+    const remaining = Math.max(0, totalCost - purPaid);
+    const purId = `pur_${Date.now()}`;
+
+    await setDoc(doc(db, 'purchases', purId), {
+      supplierId: sup.id,
+      supplierName: sup.name,
+      productId: prod.id,
+      productName: prod.name,
+      cartons: purCartons,
+      unitCostPerCarton: purUnitCost,
+      transportCost: purTransport,
+      totalCost,
+      paidAmount: purPaid,
+      remainingAmount: remaining,
+      createdBy: uid,
+      createdAt: serverTimestamp(),
+    });
+
+    await updateDoc(doc(db, 'suppliers', sup.id), {
+      balanceDue: Number(sup.balanceDue || 0) + remaining,
+    });
+
+    if (purPaid > 0) {
+      await setDoc(doc(db, 'financialTransactions', `tx_pur_${Date.now()}`), {
+        type: 'purchase_payment',
+        direction: 'out',
+        amount: purPaid,
+        referenceId: purId,
+        branchId: 'main_store',
+        description: `دفعة مشتريات للمورد ${sup.name} — ${prod.name}`,
+        createdBy: uid,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    await adjustInventoryWithLedger({
+      productId: prod.id,
+      warehouseId: purWhId || warehouses[0]?.id || 'main_warehouse',
+      sqmPerCarton: prod.sqmPerCarton,
+      piecesPerCarton: prod.piecesPerCarton,
+      type: 'purchase_in',
+      cartonsDelta: purCartons,
+      referenceId: purId,
+      note: `فاتورة شراء من المورد ${sup.name}`,
+      actorRole,
+    });
+
+    onNotify('تم تسجيل عملية الشراء وإضافة الكمية للمخزون وتحديث رصيد المورد.');
+    await onRefresh();
+  };
+
+  const handleAddExpense = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const uid = auth.currentUser?.uid;
+    if (!uid) return;
+    const id = `exp_${Date.now()}`;
+    await setDoc(doc(db, 'expenses', id), {
+      category: expCat,
+      title: expTitle.trim(),
+      amount: Math.max(0, Number(expAmount) || 0),
+      note: expNote.trim(),
+      createdBy: uid,
+      createdAt: serverTimestamp(),
+    });
+    await setDoc(doc(db, 'financialTransactions', `tx_exp_${Date.now()}`), {
+      type: 'expense',
+      direction: 'out',
+      amount: Math.max(0, Number(expAmount) || 0),
+      referenceId: id,
+      branchId: 'main_store',
+      description: `مصروف (${EXPENSE_CATEGORY_LABELS[expCat]}): ${expTitle}`,
+      createdBy: uid,
+      createdAt: serverTimestamp(),
+    });
+    await writeAuditLog({
+      actorRole,
+      action: 'record_expense',
+      targetCollection: 'expenses',
+      targetId: id,
+      summary: `تسجيل مصروف: ${expTitle} بقيمة ${formatIQD(expAmount)}`,
+    });
+    setExpTitle('');
+    setExpAmount(0);
+    setExpNote('');
+    onNotify('تم تسجيل المصروف وخصمه من الصندوق.');
+    await onRefresh();
+  };
+
+  const sortedTransactions = useMemo(
+    () => [...transactions].sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0)),
+    [transactions]
+  );
+
+  return (
+    <div className="space-y-6">
+      <div className="no-print flex flex-wrap gap-2">
+        {[
+          { id: 'pnl', label: 'الأرباح والخسائر والصندوق' },
+          { id: 'reports', label: 'التقارير الدورية والأكثر مبيعاً' },
+          { id: 'invoices', label: `الفواتير (${invoices.length})` },
+          { id: 'suppliers', label: `الموردون والمشتريات (${suppliers.length})` },
+          { id: 'expenses', label: `المصروفات (${expenses.length})` },
+        ].map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => setSub(t.id as typeof sub)}
+            className={`px-4 py-2 text-xs font-medium ${sub === t.id ? 'bg-[#1E1D1B] text-white' : 'border border-[#D4D0C8] bg-white'}`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {sub === 'pnl' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+            {[
+              { label: 'إجمالي الإيرادات', val: pnl.revenue },
+              { label: 'تكلفة البضاعة المباعة (COGS)', val: pnl.cogs },
+              { label: 'المصروفات التشغيلية', val: pnl.totalExpenses },
+              { label: 'صافي الربح الفعلي', val: pnl.netProfit },
+              { label: 'إجمالي الربح (قبل المصاريف)', val: pnl.grossProfit },
+              { label: 'رصيد الصندوق (التدفق النقدي)', val: pnl.cashBalance },
+              { label: 'المدفوع للموردين', val: pnl.purchasePayments },
+              { label: 'ديون الموردين المتبقية', val: pnl.supplierDebts },
+            ].map((k) => (
+              <div key={k.label} className="border border-[#E2DFD9] bg-white p-4">
+                <p className="text-xs text-[#6B6760]">{k.label}</p>
+                <p className="mt-1 font-mono text-lg font-bold tabular-nums">{formatIQD(k.val)}</p>
+              </div>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            <div className="border border-[#E2DFD9] bg-white p-5">
+              <h3 className="mb-4 text-sm font-semibold">تقرير الأرباح والخسائر (IQD)</h3>
+              <div className="h-64 w-full" dir="ltr">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={chartData}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E2DFD9" />
+                    <XAxis dataKey="name" tick={{ fontSize: 11 }} />
+                    <YAxis tick={{ fontSize: 11 }} />
+                    <Tooltip formatter={(v) => formatIQD(Number(v))} />
+                    <Bar dataKey="value" fill="#1E1D1B" />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+
+            <div className="border border-[#E2DFD9] bg-white p-5">
+              <h3 className="mb-4 text-sm font-semibold">مبيعات المتجر والفروع</h3>
+              <div className="h-64 w-full" dir="ltr">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={branchSales}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E2DFD9" />
+                    <XAxis dataKey="name" tick={{ fontSize: 11 }} />
+                    <YAxis tick={{ fontSize: 11 }} />
+                    <Tooltip formatter={(v) => formatIQD(Number(v))} />
+                    <Bar dataKey="total" fill="#736B5E" />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto border border-[#E2DFD9] bg-white">
+            <div className="flex items-center justify-between border-b border-[#E2DFD9] px-4 py-3">
+              <span className="text-sm font-semibold">سجل الحركات المالية ({sortedTransactions.length})</span>
+              <button
+                type="button"
+                onClick={() =>
+                  exportToCsv(
+                    'financial-transactions.csv',
+                    ['التاريخ', 'النوع', 'الوصف', 'الاتجاه', 'المبلغ'],
+                    sortedTransactions.map((t) => [
+                      formatDateTime(t.createdAt),
+                      t.type,
+                      t.description,
+                      t.direction === 'in' ? 'داخل' : 'خارج',
+                      t.amount,
+                    ])
+                  )
+                }
+                className="border border-[#D4D0C8] px-3 py-1 text-xs"
+              >
+                تصدير CSV
+              </button>
+            </div>
+            <table className="w-full text-right text-xs">
+              <thead className="border-b border-[#E2DFD9] bg-[#FAF9F6] text-[#6B6760]">
+                <tr>
+                  <th className="p-3">التاريخ</th>
+                  <th className="p-3">النوع</th>
+                  <th className="p-3">الوصف</th>
+                  <th className="p-3">الاتجاه</th>
+                  <th className="p-3">المبلغ</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E2DFD9]">
+                {sortedTransactions.map((t) => (
+                  <tr key={t.id}>
+                    <td className="p-3 font-mono text-[11px] whitespace-nowrap text-[#6B6760]">{formatDateTime(t.createdAt)}</td>
+                    <td className="p-3 font-mono">{t.type}</td>
+                    <td className="p-3">{t.description}</td>
+                    <td className="p-3">{t.direction === 'in' ? 'داخل' : 'خارج'}</td>
+                    <td className="p-3 font-mono font-semibold tabular-nums">{formatIQD(t.amount)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {sub === 'reports' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            <div className="border border-[#E2DFD9] bg-white p-5">
+              <p className="text-xs text-[#6B6760]">مبيعات اليوم</p>
+              <p className="mt-1 font-mono text-2xl font-bold tabular-nums">{formatIQD(periodSales.dailyTotal)}</p>
+              <p className="mt-1 text-xs text-[#6B6760]">عدد الطلبات: {periodSales.dailyCount}</p>
+            </div>
+            <div className="border border-[#E2DFD9] bg-white p-5">
+              <p className="text-xs text-[#6B6760]">مبيعات هذا الشهر</p>
+              <p className="mt-1 font-mono text-2xl font-bold tabular-nums">{formatIQD(periodSales.monthlyTotal)}</p>
+              <p className="mt-1 text-xs text-[#6B6760]">عدد الطلبات: {periodSales.monthlyCount}</p>
+            </div>
+            <div className="border border-[#E2DFD9] bg-white p-5">
+              <p className="text-xs text-[#6B6760]">مبيعات هذه السنة</p>
+              <p className="mt-1 font-mono text-2xl font-bold tabular-nums">{formatIQD(periodSales.yearlyTotal)}</p>
+              <p className="mt-1 text-xs text-[#6B6760]">عدد الطلبات: {periodSales.yearlyCount}</p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            <div className="overflow-x-auto border border-[#E2DFD9] bg-white">
+              <div className="border-b border-[#E2DFD9] px-4 py-3 text-sm font-semibold">المنتجات الأكثر مبيعاً</div>
+              <table className="w-full text-right text-xs">
+                <thead className="border-b border-[#E2DFD9] bg-[#FAF9F6] text-[#6B6760]">
+                  <tr>
+                    <th className="p-3">المنتج</th>
+                    <th className="p-3">الكارتونات</th>
+                    <th className="p-3">الأمتار (م²)</th>
+                    <th className="p-3">الإيراد</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E2DFD9]">
+                  {productPerformance.best.map((p) => (
+                    <tr key={p.sku}>
+                      <td className="p-3">
+                        <p className="font-medium">{p.name}</p>
+                        <p className="font-mono text-[10px] text-[#6B6760]">{p.sku}</p>
+                      </td>
+                      <td className="p-3 font-mono tabular-nums">{p.cartons}</td>
+                      <td className="p-3 font-mono tabular-nums">{p.sqm.toFixed(2)}</td>
+                      <td className="p-3 font-mono tabular-nums">{formatIQD(p.revenue)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="overflow-x-auto border border-[#E2DFD9] bg-white">
+              <div className="border-b border-[#E2DFD9] px-4 py-3 text-sm font-semibold">المنتجات الأقل مبيعاً</div>
+              <table className="w-full text-right text-xs">
+                <thead className="border-b border-[#E2DFD9] bg-[#FAF9F6] text-[#6B6760]">
+                  <tr>
+                    <th className="p-3">المنتج</th>
+                    <th className="p-3">الكارتونات</th>
+                    <th className="p-3">الأمتار (م²)</th>
+                    <th className="p-3">الإيراد</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E2DFD9]">
+                  {productPerformance.least.map((p) => (
+                    <tr key={p.sku}>
+                      <td className="p-3">
+                        <p className="font-medium">{p.name}</p>
+                        <p className="font-mono text-[10px] text-[#6B6760]">{p.sku}</p>
+                      </td>
+                      <td className="p-3 font-mono tabular-nums">{p.cartons}</td>
+                      <td className="p-3 font-mono tabular-nums">{p.sqm.toFixed(2)}</td>
+                      <td className="p-3 font-mono tabular-nums">{formatIQD(p.revenue)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {sub === 'invoices' && (
+        <div className="space-y-6">
+          {previewInvoice && (
+            <div className="border border-[#1E1D1B] bg-white p-8">
+              <div className="flex items-start justify-between border-b border-[#E2DFD9] pb-5">
+                <div className="flex items-center gap-3">
+                  {settings.logoUrl && (
+                    <SafeImage src={settings.logoUrl} alt={settings.storeName} className="h-12 w-12 object-contain" />
+                  )}
+                  <div>
+                    <h2 className="font-display text-3xl font-bold">{settings.storeName}</h2>
+                    <p className="text-xs text-[#6B6760]">{settings.address} · {settings.phone}</p>
+                  </div>
+                </div>
+                <div className="text-left font-mono text-xs" dir="ltr">
+                  <p className="text-base font-bold">{previewInvoice.invoiceNumber}</p>
+                  <p className="text-[#6B6760]">ORDER: {previewInvoice.orderNumber}</p>
+                  <p className="text-[#6B6760]">DATE: {formatDate(previewInvoice.createdAt)}</p>
+                </div>
+              </div>
+              <div className="my-5 text-xs space-y-1">
+                <p><strong>العميل:</strong> {previewInvoice.customerName}</p>
+                <p><strong>الهاتف:</strong> <span dir="ltr" className="font-mono">{previewInvoice.customerPhone}</span></p>
+                <p><strong>العنوان:</strong> {previewInvoice.customerAddress}</p>
+              </div>
+              <table className="w-full border border-[#E2DFD9] text-right text-xs">
+                <thead className="bg-[#FAF9F6]">
+                  <tr>
+                    <th className="p-2.5">المنتج</th>
+                    <th className="p-2.5">القياس</th>
+                    <th className="p-2.5">الكارتونات</th>
+                    <th className="p-2.5">الأمتار (م²)</th>
+                    <th className="p-2.5">سعر الوحدة</th>
+                    <th className="p-2.5">الإجمالي</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E2DFD9]">
+                  {previewInvoice.items.map((it, i) => (
+                    <tr key={i}>
+                      <td className="p-2.5">{it.name}</td>
+                      <td className="p-2.5">{it.dimensions}</td>
+                      <td className="p-2.5 font-mono">{it.cartons}</td>
+                      <td className="p-2.5 font-mono">{it.sqm}</td>
+                      <td className="p-2.5 font-mono">{formatIQD(it.unitPrice)}</td>
+                      <td className="p-2.5 font-mono">{formatIQD(it.lineTotal)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <div className="mt-5 flex justify-end">
+                <div className="w-64 space-y-1.5 text-xs">
+                  <div className="flex justify-between"><span>المجموع:</span><span className="font-mono">{formatIQD(previewInvoice.subtotal)}</span></div>
+                  <div className="flex justify-between"><span>الخصم:</span><span className="font-mono">{formatIQD(previewInvoice.discount)}</span></div>
+                  <div className="flex justify-between border-t border-[#E2DFD9] pt-1.5 text-sm font-bold"><span>الإجمالي النهائي:</span><span className="font-mono">{formatIQD(previewInvoice.finalTotal)}</span></div>
+                  <div className="flex justify-between"><span>المدفوع:</span><span className="font-mono">{formatIQD(previewInvoice.paidAmount)}</span></div>
+                  <div className="flex justify-between text-red-700"><span>المتبقي:</span><span className="font-mono">{formatIQD(previewInvoice.remainingAmount)}</span></div>
+                </div>
+              </div>
+              <div className="no-print mt-6 flex gap-2">
+                <button type="button" onClick={() => window.print()} className="flex items-center gap-1.5 bg-[#1E1D1B] px-5 py-2 text-xs text-white">
+                  <Printer className="h-3.5 w-3.5" /> طباعة الفاتورة
+                </button>
+                <button type="button" onClick={() => setPreviewInvoice(null)} className="border border-[#D4D0C8] px-4 py-2 text-xs">إغلاق</button>
+              </div>
+            </div>
+          )}
+
+          <div className="overflow-x-auto border border-[#E2DFD9] bg-white">
+            <table className="w-full text-right text-xs">
+              <thead className="border-b border-[#E2DFD9] bg-[#FAF9F6] text-[#6B6760]">
+                <tr>
+                  <th className="p-3">رقم الفاتورة</th>
+                  <th className="p-3">التاريخ</th>
+                  <th className="p-3">العميل</th>
+                  <th className="p-3">الإجمالي</th>
+                  <th className="p-3">المدفوع</th>
+                  <th className="p-3">المتبقي</th>
+                  <th className="p-3">معاينة / طباعة</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E2DFD9]">
+                {invoices.map((inv) => (
+                  <tr key={inv.id}>
+                    <td className="p-3 font-mono font-medium" dir="ltr">{inv.invoiceNumber}</td>
+                    <td className="p-3 font-mono text-[11px] whitespace-nowrap text-[#6B6760]">{formatDate(inv.createdAt)}</td>
+                    <td className="p-3">{inv.customerName}</td>
+                    <td className="p-3 font-mono tabular-nums">{formatIQD(inv.finalTotal)}</td>
+                    <td className="p-3 font-mono tabular-nums">{formatIQD(inv.paidAmount)}</td>
+                    <td className="p-3 font-mono tabular-nums text-red-700">{formatIQD(inv.remainingAmount)}</td>
+                    <td className="p-3">
+                      <button type="button" onClick={() => setPreviewInvoice(inv)} className="border border-[#D4D0C8] px-3 py-1">
+                        عرض وطباعة
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {sub === 'suppliers' && (
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          <div className="space-y-5 lg:col-span-5">
+            <form onSubmit={handleAddSupplier} className="space-y-3 border border-[#E2DFD9] bg-white p-5">
+              <h3 className="text-sm font-semibold">إضافة مورد</h3>
+              <input required placeholder="اسم المورد" value={supName} onChange={(e) => setSupName(e.target.value)} className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
+              <input placeholder="اسم الشركة / المصنع" value={supCompany} onChange={(e) => setSupCompany(e.target.value)} className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
+              <div className="grid grid-cols-2 gap-2">
+                <input required placeholder="الهاتف" value={supPhone} onChange={(e) => setSupPhone(e.target.value)} dir="ltr" className="border border-[#D4D0C8] px-3 py-2 text-sm" />
+                <input placeholder="البلد" value={supCountry} onChange={(e) => setSupCountry(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm" />
+              </div>
+              <button type="submit" className="w-full bg-[#1E1D1B] py-2 text-sm text-white">حفظ المورد</button>
+            </form>
+
+            <form onSubmit={handleAddPurchase} className="space-y-3 border border-[#E2DFD9] bg-white p-5">
+              <h3 className="text-sm font-semibold">تسجيل عملية شراء (تُضاف تلقائياً للمخزون)</h3>
+              <select value={purSupId || suppliers[0]?.id || ''} onChange={(e) => setPurSupId(e.target.value)} className="w-full border border-[#D4D0C8] px-3 py-2 text-sm">
+                {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </select>
+              <select value={purProdId || products[0]?.id || ''} onChange={(e) => setPurProdId(e.target.value)} className="w-full border border-[#D4D0C8] px-3 py-2 text-sm">
+                {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+              <select value={purWhId || warehouses[0]?.id || 'main_warehouse'} onChange={(e) => setPurWhId(e.target.value)} className="w-full border border-[#D4D0C8] px-3 py-2 text-sm">
+                {warehouses.length === 0 ? (
+                  <option value="main_warehouse">المستودع الرئيسي</option>
+                ) : (
+                  warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)
+                )}
+              </select>
+              <div className="grid grid-cols-2 gap-2">
+                <input type="number" min={1} placeholder="كارتونات" value={purCartons} onChange={(e) => setPurCartons(Number(e.target.value))} className="border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
+                <input type="number" min={0} placeholder="تكلفة الكارتون" value={purUnitCost} onChange={(e) => setPurUnitCost(Number(e.target.value))} className="border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
+                <input type="number" min={0} placeholder="تكلفة النقل" value={purTransport} onChange={(e) => setPurTransport(Number(e.target.value))} className="border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
+                <input type="number" min={0} placeholder="المدفوع" value={purPaid} onChange={(e) => setPurPaid(Number(e.target.value))} className="border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
+              </div>
+              <button type="submit" disabled={suppliers.length === 0 || products.length === 0} className="w-full border border-[#1E1D1B] py-2 text-sm font-medium hover:bg-[#1E1D1B] hover:text-white disabled:opacity-40">
+                تسجيل الشراء وإدخال المخزون
+              </button>
+            </form>
+          </div>
+
+          <div className="space-y-4 lg:col-span-7">
+            <div className="border border-[#E2DFD9] bg-white">
+              <div className="border-b border-[#E2DFD9] px-4 py-3 text-sm font-semibold">أرصدة الموردين وتسديد الديون</div>
+              <table className="w-full text-right text-xs">
+                <tbody className="divide-y divide-[#E2DFD9]">
+                  {suppliers.map((s) => (
+                    <React.Fragment key={s.id}>
+                      <tr>
+                        <td className="p-3 font-medium">
+                          {s.name} ({s.country})
+                          {s.company && <p className="text-[11px] text-[#6B6760]">{s.company}</p>}
+                        </td>
+                        <td className="p-3 font-mono" dir="ltr">{s.phone}</td>
+                        <td className="p-3 font-mono font-semibold text-red-700">دين: {formatIQD(s.balanceDue)}</td>
+                        <td className="p-3">
+                          {s.balanceDue > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSettleSupId(settleSupId === s.id ? null : s.id);
+                                setSettleAmount(s.balanceDue);
+                              }}
+                              className="border border-[#1E1D1B] px-2.5 py-1 text-[11px] hover:bg-[#1E1D1B] hover:text-white"
+                            >
+                              تسديد دفعة
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                      {settleSupId === s.id && (
+                        <tr className="bg-[#FAF9F6]">
+                          <td colSpan={4} className="p-3">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs">مبلغ التسديد للمورد {s.name}:</span>
+                              <input
+                                type="number"
+                                min={1}
+                                value={settleAmount}
+                                onChange={(e) => setSettleAmount(Number(e.target.value))}
+                                className="w-40 border border-[#D4D0C8] bg-white px-2.5 py-1.5 font-mono text-xs"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleSettleDebt(s)}
+                                className="bg-[#1E1D1B] px-4 py-1.5 text-xs text-white"
+                              >
+                                تأكيد التسديد
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="overflow-x-auto border border-[#E2DFD9] bg-white">
+              <div className="border-b border-[#E2DFD9] px-4 py-3 text-sm font-semibold">سجل المشتريات</div>
+              <table className="w-full text-right text-xs">
+                <thead className="border-b border-[#E2DFD9] bg-[#FAF9F6] text-[#6B6760]">
+                  <tr>
+                    <th className="p-3">التاريخ</th>
+                    <th className="p-3">المنتج</th>
+                    <th className="p-3">المورد</th>
+                    <th className="p-3">الكارتونات</th>
+                    <th className="p-3">الإجمالي</th>
+                    <th className="p-3">المتبقي</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E2DFD9]">
+                  {purchases.map((p) => (
+                    <tr key={p.id}>
+                      <td className="p-3 font-mono text-[11px] whitespace-nowrap text-[#6B6760]">{formatDate(p.createdAt)}</td>
+                      <td className="p-3">{p.productName}</td>
+                      <td className="p-3">{p.supplierName}</td>
+                      <td className="p-3 font-mono">{p.cartons} ك</td>
+                      <td className="p-3 font-mono">{formatIQD(p.totalCost)}</td>
+                      <td className="p-3 font-mono text-red-700">{formatIQD(p.remainingAmount)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {sub === 'expenses' && (
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          <form onSubmit={handleAddExpense} className="space-y-3 border border-[#E2DFD9] bg-white p-5 lg:col-span-4">
+            <h3 className="text-sm font-semibold">تسجيل مصروف تشغيلي</h3>
+            <select value={expCat} onChange={(e) => setExpCat(e.target.value as ExpenseCategory)} className="w-full border border-[#D4D0C8] px-3 py-2 text-sm">
+              {Object.entries(EXPENSE_CATEGORY_LABELS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+            </select>
+            <input required placeholder="بيان المصروف" value={expTitle} onChange={(e) => setExpTitle(e.target.value)} className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
+            <input required type="number" min={0} placeholder="المبلغ IQD" value={expAmount} onChange={(e) => setExpAmount(Number(e.target.value))} className="w-full border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
+            <textarea rows={2} placeholder="ملاحظة" value={expNote} onChange={(e) => setExpNote(e.target.value)} className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
+            <button type="submit" className="w-full bg-[#1E1D1B] py-2 text-sm text-white">حفظ المصروف</button>
+          </form>
+
+          <div className="overflow-x-auto border border-[#E2DFD9] bg-white lg:col-span-8">
+            <div className="flex items-center justify-between border-b border-[#E2DFD9] px-4 py-3">
+              <span className="text-sm font-semibold">سجل المصروفات ({expenses.length})</span>
+              <button
+                type="button"
+                onClick={() =>
+                  exportToCsv(
+                    'expenses-report.csv',
+                    ['التاريخ', 'الفئة', 'البيان', 'المبلغ', 'ملاحظة'],
+                    expenses.map((e) => [
+                      formatDateTime(e.createdAt),
+                      EXPENSE_CATEGORY_LABELS[e.category],
+                      e.title,
+                      e.amount,
+                      e.note || '',
+                    ])
+                  )
+                }
+                className="border border-[#D4D0C8] px-3 py-1 text-xs"
+              >
+                تصدير CSV
+              </button>
+            </div>
+            <table className="w-full text-right text-xs">
+              <thead className="border-b border-[#E2DFD9] bg-[#FAF9F6] text-[#6B6760]">
+                <tr>
+                  <th className="p-3">التاريخ</th>
+                  <th className="p-3">الفئة</th>
+                  <th className="p-3">البيان</th>
+                  <th className="p-3">المبلغ</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E2DFD9]">
+                {expenses.map((e) => (
+                  <tr key={e.id}>
+                    <td className="p-3 font-mono text-[11px] whitespace-nowrap text-[#6B6760]">{formatDate(e.createdAt)}</td>
+                    <td className="p-3">{EXPENSE_CATEGORY_LABELS[e.category]}</td>
+                    <td className="p-3 font-medium">
+                      {e.title}
+                      {e.note && <p className="text-[11px] font-normal text-[#6B6760]">{e.note}</p>}
+                    </td>
+                    <td className="p-3 font-mono tabular-nums">{formatIQD(e.amount)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

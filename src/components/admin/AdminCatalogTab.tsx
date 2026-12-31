@@ -1,0 +1,700 @@
+import React, { useMemo, useState } from 'react';
+import {
+  deleteDoc,
+  doc,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+} from 'firebase/firestore';
+import { Plus, Trash2, Printer, Eye, EyeOff, Edit3 } from 'lucide-react';
+import { auth, db, writeAuditLog } from '../../firebase';
+import type {
+  CategoryRecord,
+  InventoryRecord,
+  ProductAvailability,
+  ProductCostRecord,
+  ProductPricingRecord,
+  ProductRecord,
+  SaleUnit,
+} from '../../types/commerce';
+import {
+  formatDate,
+  formatIQD,
+  SALE_UNIT_LABELS,
+  sanitizeDocId,
+  sanitizeImageUrl,
+} from '../../utils/ceramic';
+import { SafeImage } from '../common/SafeImage';
+import { ProductBarcodeLabel } from '../common/CodeWidgets';
+
+interface Props {
+  categories: CategoryRecord[];
+  products: ProductRecord[];
+  pricingMap: Record<string, ProductPricingRecord>;
+  costsMap: Record<string, ProductCostRecord>;
+  inventory?: InventoryRecord[];
+  actorRole: 'root_owner' | 'main_admin';
+  onRefresh: () => Promise<void>;
+  onNotify: (msg: string) => void;
+}
+
+const ALL_SALE_UNITS: SaleUnit[] = ['carton', 'sqm', 'piece'];
+
+export function AdminCatalogTab({
+  categories,
+  products,
+  pricingMap,
+  costsMap,
+  inventory = [],
+  actorRole,
+  onRefresh,
+  onNotify,
+}: Props) {
+  const [sub, setSub] = useState<'products' | 'categories'>('products');
+  const [barcodeProduct, setBarcodeProduct] = useState<ProductRecord | null>(null);
+
+  // Category form (create & edit)
+  const [editingCatId, setEditingCatId] = useState<string | null>(null);
+  const [catName, setCatName] = useState('');
+  const [catDesc, setCatDesc] = useState('');
+  const [catImg, setCatImg] = useState('');
+  const [catOrder, setCatOrder] = useState(1);
+
+  // Product form (create & edit)
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [pName, setPName] = useState('');
+  const [pSku, setPSku] = useState('');
+  const [pBarcode, setPBarcode] = useState('');
+  const [pCatId, setPCatId] = useState(categories[0]?.id || 'cat_floors');
+  const [pBrand, setPBrand] = useState('');
+  const [pOrigin, setPOrigin] = useState('إيطاليا');
+  const [pColor, setPColor] = useState('');
+  const [pDesign, setPDesign] = useState('');
+  const [pDims, setPDims] = useState('60×120 سم');
+  const [pUsage, setPUsage] = useState('أرضيات وجدران');
+  const [pFinish, setPFinish] = useState('مطفي');
+  const [pDesc, setPDesc] = useState('');
+  const [pImagesRaw, setPImagesRaw] = useState('');
+  const [pPieces, setPPieces] = useState(2);
+  const [pSqm, setPSqm] = useState(1.44);
+  const [pSaleUnits, setPSaleUnits] = useState<SaleUnit[]>(['carton', 'sqm', 'piece']);
+  const [pAvail, setPAvail] = useState<ProductAvailability>('in_stock');
+  const [pIsFeatured, setPIsFeatured] = useState(true);
+  const [pIsPublished, setPIsPublished] = useState(true);
+  const [pMeterPrice, setPMeterPrice] = useState(25000);
+  const [pCartonPrice, setPCartonPrice] = useState(36000);
+  const [pCostCarton, setPCostCarton] = useState(24000);
+  const [pShipCarton, setPShipCarton] = useState(1500);
+
+  const inventoryByProduct = useMemo(() => {
+    const map: Record<string, { cartons: number; sqm: number }> = {};
+    for (const inv of inventory) {
+      if (!map[inv.productId]) map[inv.productId] = { cartons: 0, sqm: 0 };
+      map[inv.productId].cartons += Number(inv.cartonsAvailable || 0);
+      map[inv.productId].sqm += Number(inv.totalSqmAvailable || 0);
+    }
+    return map;
+  }, [inventory]);
+
+  const previewImages = useMemo(
+    () =>
+      pImagesRaw
+        .split(/\r?\n/)
+        .map((line) => sanitizeImageUrl(line))
+        .filter(Boolean)
+        .slice(0, 8),
+    [pImagesRaw]
+  );
+
+  const previewCatImg = sanitizeImageUrl(catImg);
+
+  const resetCategoryForm = () => {
+    setEditingCatId(null);
+    setCatName('');
+    setCatDesc('');
+    setCatImg('');
+    setCatOrder(categories.length + 1);
+  };
+
+  const resetProductForm = () => {
+    setEditingId(null);
+    setPName('');
+    setPSku('');
+    setPBarcode('');
+    setPBrand('');
+    setPColor('');
+    setPDesign('');
+    setPFinish('مطفي');
+    setPDesc('');
+    setPImagesRaw('');
+    setPPieces(2);
+    setPSqm(1.44);
+    setPSaleUnits(['carton', 'sqm', 'piece']);
+    setPIsFeatured(true);
+    setPIsPublished(true);
+    setPMeterPrice(25000);
+    setPCartonPrice(36000);
+    setPCostCarton(24000);
+    setPShipCarton(1500);
+  };
+
+  const handleEditCategory = (c: CategoryRecord) => {
+    setEditingCatId(c.id);
+    setCatName(c.name);
+    setCatDesc(c.description || '');
+    setCatImg(c.imageUrl || '');
+    setCatOrder(c.sortOrder ?? 1);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleEditProduct = (p: ProductRecord) => {
+    const pr = pricingMap[p.id];
+    const ct = costsMap[p.id];
+    setEditingId(p.id);
+    setPName(p.name);
+    setPSku(p.sku);
+    setPBarcode(p.barcode);
+    setPCatId(p.categoryId);
+    setPBrand(p.brand);
+    setPOrigin(p.origin);
+    setPColor(p.color || '');
+    setPDesign(p.design || '');
+    setPDims(p.dimensions);
+    setPUsage(p.usage || '');
+    setPFinish(p.finish || '');
+    setPDesc(p.description || '');
+    setPImagesRaw(p.imageUrls.join('\n'));
+    setPPieces(p.piecesPerCarton);
+    setPSqm(p.sqmPerCarton);
+    setPSaleUnits(p.saleUnits && p.saleUnits.length > 0 ? p.saleUnits : ['carton', 'sqm', 'piece']);
+    setPAvail(p.availability);
+    setPIsFeatured(Boolean(p.isFeatured));
+    setPIsPublished(p.isPublished);
+    setPMeterPrice(pr?.pricePerMeter ?? 0);
+    setPCartonPrice(pr?.pricePerCarton ?? 0);
+    setPCostCarton(ct?.purchaseCostPerCarton ?? 0);
+    setPShipCarton(ct?.shippingCostPerCarton ?? 0);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const toggleSaleUnit = (unit: SaleUnit) => {
+    setPSaleUnits((prev) => {
+      if (prev.includes(unit)) {
+        if (prev.length === 1) return prev; // at least one sale unit required by rules
+        return prev.filter((u) => u !== unit);
+      }
+      return [...prev, unit];
+    });
+  };
+
+  const handleSaveCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanUrl = sanitizeImageUrl(catImg);
+    if (catImg.trim() && !cleanUrl) {
+      onNotify('رابط صورة القسم غير صالح. استخدم رابط http/https مباشر.');
+      return;
+    }
+    try {
+      if (editingCatId) {
+        await updateDoc(doc(db, 'categories', editingCatId), {
+          name: catName.trim(),
+          description: catDesc.trim(),
+          imageUrl: cleanUrl,
+          sortOrder: Math.max(0, Number(catOrder) || 0),
+          updatedAt: serverTimestamp(),
+        });
+        await writeAuditLog({
+          actorRole,
+          action: 'update_category',
+          targetCollection: 'categories',
+          targetId: editingCatId,
+          summary: `تعديل قسم: ${catName}`,
+        });
+        onNotify('تم تحديث القسم بنجاح.');
+      } else {
+        const id = sanitizeDocId(catName, 'cat');
+        await setDoc(doc(db, 'categories', id), {
+          name: catName.trim(),
+          description: catDesc.trim(),
+          imageUrl: cleanUrl,
+          sortOrder: Math.max(0, Number(catOrder) || 1),
+          isVisible: true,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        await writeAuditLog({
+          actorRole,
+          action: 'create_category',
+          targetCollection: 'categories',
+          targetId: id,
+          summary: `إضافة قسم: ${catName}`,
+        });
+        onNotify('تم حفظ القسم بنجاح.');
+      }
+      resetCategoryForm();
+      await onRefresh();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'فشل حفظ القسم.');
+    }
+  };
+
+  const toggleCategoryVisible = async (c: CategoryRecord) => {
+    await updateDoc(doc(db, 'categories', c.id), {
+      isVisible: !c.isVisible,
+      updatedAt: serverTimestamp(),
+    });
+    await onRefresh();
+  };
+
+  const deleteCategory = async (c: CategoryRecord) => {
+    if (!window.confirm(`هل أنت متأكد من حذف القسم "${c.name}"؟`)) return;
+    await deleteDoc(doc(db, 'categories', c.id));
+    await onRefresh();
+  };
+
+  const handleSaveProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const uid = auth.currentUser?.uid;
+    if (!uid) return;
+
+    if (previewImages.length === 0) {
+      onNotify('يرجى إدخال رابط صورة واحد صحيح على الأقل (https://...). لا يتم رفع الصور إلى Firebase Storage.');
+      return;
+    }
+
+    const cleanSku = pSku.trim().replace(/[^a-zA-Z0-9_-]/g, '-').toUpperCase() || `SKU-${Date.now()}`;
+    const cleanBarcode = pBarcode.trim().replace(/[^a-zA-Z0-9_-]/g, '') || String(Date.now()).slice(-12);
+    const id = editingId || sanitizeDocId(`prod_${cleanSku}`, 'prod');
+    const sqmVal = Math.max(0.01, Number(pSqm) || 1);
+    const piecesVal = Math.max(1, Number(pPieces) || 1);
+    const saleUnits: SaleUnit[] = pSaleUnits.length > 0 ? pSaleUnits : ['carton'];
+
+    try {
+      if (editingId) {
+        await updateDoc(doc(db, 'products', id), {
+          name: pName.trim(),
+          sku: cleanSku,
+          barcode: cleanBarcode,
+          categoryId: pCatId || categories[0]?.id || 'cat_floors',
+          brand: pBrand.trim(),
+          origin: pOrigin.trim(),
+          color: pColor.trim(),
+          design: pDesign.trim(),
+          dimensions: pDims.trim(),
+          usage: pUsage.trim(),
+          finish: pFinish.trim(),
+          description: pDesc.trim(),
+          imageUrls: previewImages,
+          piecesPerCarton: piecesVal,
+          sqmPerCarton: sqmVal,
+          saleUnits,
+          availability: pAvail,
+          isPublished: pIsPublished,
+          isFeatured: pIsFeatured,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(doc(db, 'products', id), {
+          name: pName.trim(),
+          sku: cleanSku,
+          barcode: cleanBarcode,
+          categoryId: pCatId || categories[0]?.id || 'cat_floors',
+          brand: pBrand.trim(),
+          origin: pOrigin.trim(),
+          color: pColor.trim(),
+          design: pDesign.trim(),
+          dimensions: pDims.trim(),
+          usage: pUsage.trim(),
+          finish: pFinish.trim(),
+          description: pDesc.trim(),
+          imageUrls: previewImages,
+          piecesPerCarton: piecesVal,
+          sqmPerCarton: sqmVal,
+          saleUnits,
+          availability: pAvail,
+          isPublished: pIsPublished,
+          isFeatured: pIsFeatured,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      // Write separated selling prices
+      await setDoc(doc(db, 'productPricing', id), {
+        productId: id,
+        pricePerMeter: Math.max(0, Number(pMeterPrice) || 0),
+        pricePerCarton: Math.max(0, Number(pCartonPrice) || Math.round((Number(pMeterPrice) || 0) * sqmVal)),
+        pricePerPiece: Math.max(0, Math.round((Number(pCartonPrice) || 0) / piecesVal)),
+        updatedBy: uid,
+        updatedAt: serverTimestamp(),
+      });
+
+      // Write separated internal costs
+      await setDoc(doc(db, 'productCosts', id), {
+        productId: id,
+        purchaseCostPerMeter: Math.max(0, Math.round((Number(pCostCarton) || 0) / sqmVal)),
+        purchaseCostPerCarton: Math.max(0, Number(pCostCarton) || 0),
+        shippingCostPerCarton: Math.max(0, Number(pShipCarton) || 0),
+        updatedBy: uid,
+        updatedAt: serverTimestamp(),
+      });
+
+      await writeAuditLog({
+        actorRole,
+        action: editingId ? 'update_product' : 'create_product',
+        targetCollection: 'products',
+        targetId: id,
+        summary: `${editingId ? 'تعديل' : 'إضافة'} المنتج: ${pName} (${cleanSku})`,
+      });
+
+      resetProductForm();
+      onNotify(editingId ? 'تم تحديث بيانات المنتج والأسعار والتكاليف.' : 'تمت إضافة المنتج وحفظ الأسعار والتكاليف بشكل منفصل.');
+      await onRefresh();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'فشل حفظ المنتج.');
+    }
+  };
+
+  const toggleProductPublish = async (p: ProductRecord) => {
+    await updateDoc(doc(db, 'products', p.id), {
+      isPublished: !p.isPublished,
+      updatedAt: serverTimestamp(),
+    });
+    await onRefresh();
+  };
+
+  const deleteProduct = async (p: ProductRecord) => {
+    if (!window.confirm(`حذف المنتج "${p.name}"؟`)) return;
+    await deleteDoc(doc(db, 'products', p.id));
+    await writeAuditLog({
+      actorRole,
+      action: 'delete_product',
+      targetCollection: 'products',
+      targetId: p.id,
+      summary: `حذف المنتج ${p.name}`,
+    });
+    await onRefresh();
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex gap-2">
+        <button
+          type="button"
+          onClick={() => setSub('products')}
+          className={`px-4 py-2 text-xs font-medium ${sub === 'products' ? 'bg-[#1E1D1B] text-white' : 'border border-[#D4D0C8] bg-white'}`}
+        >
+          المنتجات ({products.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setSub('categories')}
+          className={`px-4 py-2 text-xs font-medium ${sub === 'categories' ? 'bg-[#1E1D1B] text-white' : 'border border-[#D4D0C8] bg-white'}`}
+        >
+          الأقسام ({categories.length})
+        </button>
+      </div>
+
+      {sub === 'categories' && (
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          <form onSubmit={handleSaveCategory} className="space-y-3 border border-[#E2DFD9] bg-white p-5 lg:col-span-4">
+            <div className="flex items-center justify-between">
+              <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+                {editingCatId ? <Edit3 className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
+                {editingCatId ? 'تعديل القسم' : 'إضافة قسم جديد'}
+              </h3>
+              {editingCatId && (
+                <button type="button" onClick={resetCategoryForm} className="text-xs underline">
+                  إلغاء
+                </button>
+              )}
+            </div>
+            <input required placeholder="اسم القسم" value={catName} onChange={(e) => setCatName(e.target.value)} className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
+            <input placeholder="وصف مختصر" value={catDesc} onChange={(e) => setCatDesc(e.target.value)} className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
+            <input placeholder="رابط صورة القسم (URL فقط)" value={catImg} onChange={(e) => setCatImg(e.target.value)} dir="ltr" className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
+            {previewCatImg && (
+              <div className="overflow-hidden border border-[#E2DFD9] bg-[#FAF9F6]">
+                <SafeImage src={previewCatImg} alt="معاينة القسم" className="h-24 w-full object-cover" />
+              </div>
+            )}
+            <div>
+              <label className="mb-1 block text-[11px] text-[#6B6760]">ترتيب العرض</label>
+              <input type="number" min={0} placeholder="الترتيب" value={catOrder} onChange={(e) => setCatOrder(Number(e.target.value))} className="w-full border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
+            </div>
+            <button type="submit" className="w-full bg-[#1E1D1B] py-2.5 text-sm font-medium text-white">
+              {editingCatId ? 'حفظ تعديلات القسم' : 'حفظ القسم'}
+            </button>
+          </form>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:col-span-8">
+            {categories.map((c) => (
+              <div key={c.id} className="flex gap-4 border border-[#E2DFD9] bg-white p-4">
+                <SafeImage src={c.imageUrl} alt={c.name} className="h-20 w-24 shrink-0 object-cover bg-[#ECEAE4]" />
+                <div className="min-w-0 flex-1">
+                  <p className="font-semibold">{c.name}</p>
+                  {c.description && <p className="mt-0.5 line-clamp-1 text-[11px] text-[#6B6760]">{c.description}</p>}
+                  <p className="mt-1 text-xs text-[#6B6760]">الترتيب: {c.sortOrder} · {c.isVisible ? 'ظاهر' : 'مخفي'}</p>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <button type="button" onClick={() => handleEditCategory(c)} className="flex items-center gap-1 border border-[#D4D0C8] px-2.5 py-1 text-xs hover:bg-[#FAF9F6]">
+                      <Edit3 className="h-3 w-3" /> تعديل
+                    </button>
+                    <button type="button" onClick={() => toggleCategoryVisible(c)} className="border border-[#D4D0C8] px-2.5 py-1 text-xs">
+                      {c.isVisible ? 'إخفاء' : 'إظهار'}
+                    </button>
+                    <button type="button" onClick={() => deleteCategory(c)} className="border border-red-200 px-2.5 py-1 text-xs text-red-700">
+                      حذف
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {sub === 'products' && (
+        <div className="space-y-6">
+          <form onSubmit={handleSaveProduct} className="space-y-4 border border-[#E2DFD9] bg-white p-6">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold">{editingId ? 'تعديل المنتج' : 'إضافة منتج سيراميك جديد'}</h3>
+              {editingId && (
+                <button type="button" onClick={resetProductForm} className="text-xs underline">
+                  إلغاء التعديل
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
+              <input required placeholder="اسم المنتج *" value={pName} onChange={(e) => setPName(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm md:col-span-2" />
+              <input required placeholder="SKU *" value={pSku} onChange={(e) => setPSku(e.target.value)} dir="ltr" className="border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
+              <input placeholder="الباركود (يُنشأ تلقائياً)" value={pBarcode} onChange={(e) => setPBarcode(e.target.value)} dir="ltr" className="border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
+              <select value={pCatId} onChange={(e) => setPCatId(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm">
+                {categories.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+              <input required placeholder="الشركة المصنعة" value={pBrand} onChange={(e) => setPBrand(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm" />
+              <input required placeholder="بلد المنشأ" value={pOrigin} onChange={(e) => setPOrigin(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm" />
+              <input required placeholder="القياس (مثال: 60×120 سم)" value={pDims} onChange={(e) => setPDims(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm" />
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-5">
+              <input placeholder="اللون" value={pColor} onChange={(e) => setPColor(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm" />
+              <input placeholder="التصميم" value={pDesign} onChange={(e) => setPDesign(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm" />
+              <input placeholder="الاستخدام" value={pUsage} onChange={(e) => setPUsage(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm" />
+              <input placeholder="السطح / التشطيب (مطفي، لامع...)" value={pFinish} onChange={(e) => setPFinish(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm" />
+              <select value={pAvail} onChange={(e) => setPAvail(e.target.value as ProductAvailability)} className="border border-[#D4D0C8] px-3 py-2 text-sm">
+                <option value="in_stock">متوفر</option>
+                <option value="low_stock">كمية محدودة</option>
+                <option value="out_of_stock">نفذت الكمية</option>
+                <option value="pre_order">حجز مسبق</option>
+              </select>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-6">
+              <div>
+                <label className="mb-1 block text-[11px] text-[#6B6760]">قطع/كارتون</label>
+                <input type="number" step="1" min="1" value={pPieces} onChange={(e) => setPPieces(Number(e.target.value))} className="w-full border border-[#D4D0C8] px-2.5 py-2 font-mono text-sm" />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-[#6B6760]">م²/كارتون</label>
+                <input type="number" step="0.01" min="0.01" value={pSqm} onChange={(e) => {
+                  const val = Number(e.target.value);
+                  setPSqm(val);
+                  setPCartonPrice(Math.round(pMeterPrice * val));
+                }} className="w-full border border-[#D4D0C8] px-2.5 py-2 font-mono text-sm" />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-[#6B6760]">سعر المتر IQD</label>
+                <input type="number" min="0" value={pMeterPrice} onChange={(e) => {
+                  const val = Number(e.target.value);
+                  setPMeterPrice(val);
+                  setPCartonPrice(Math.round(val * pSqm));
+                }} className="w-full border border-[#D4D0C8] px-2.5 py-2 font-mono text-sm" />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-[#6B6760]">سعر الكارتون IQD</label>
+                <input type="number" min="0" value={pCartonPrice} onChange={(e) => setPCartonPrice(Number(e.target.value))} className="w-full border border-[#D4D0C8] px-2.5 py-2 font-mono text-sm" />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-[#6B6760]">تكلفة الشراء/كارتون</label>
+                <input type="number" min="0" value={pCostCarton} onChange={(e) => setPCostCarton(Number(e.target.value))} className="w-full border border-[#D4D0C8] px-2.5 py-2 font-mono text-sm" />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-[#6B6760]">تكلفة النقل/كارتون</label>
+                <input type="number" min="0" value={pShipCarton} onChange={(e) => setPShipCarton(Number(e.target.value))} className="w-full border border-[#D4D0C8] px-2.5 py-2 font-mono text-sm" />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-6 border border-[#ECEAE4] bg-[#FAF9F6] px-4 py-3 text-xs">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="font-semibold">وحدات البيع المتاحة:</span>
+                {ALL_SALE_UNITS.map((unit) => (
+                  <label key={unit} className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={pSaleUnits.includes(unit)}
+                      onChange={() => toggleSaleUnit(unit)}
+                      className="accent-[#1E1D1B]"
+                    />
+                    {SALE_UNIT_LABELS[unit]}
+                  </label>
+                ))}
+              </div>
+              <label className="flex items-center gap-1.5 font-medium">
+                <input
+                  type="checkbox"
+                  checked={pIsFeatured}
+                  onChange={(e) => setPIsFeatured(e.target.checked)}
+                  className="accent-[#1E1D1B]"
+                />
+                منتج مميز
+              </label>
+              <label className="flex items-center gap-1.5 font-medium">
+                <input
+                  type="checkbox"
+                  checked={pIsPublished}
+                  onChange={(e) => setPIsPublished(e.target.checked)}
+                  className="accent-[#1E1D1B]"
+                />
+                منشور في المعرض
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-medium">روابط صور المنتج (رابط واحد في كل سطر — بدون رفع للمخزن)</label>
+                <textarea
+                  rows={2}
+                  required
+                  dir="ltr"
+                  placeholder="https://example.com/tile-image.jpg"
+                  value={pImagesRaw}
+                  onChange={(e) => setPImagesRaw(e.target.value)}
+                  className="w-full border border-[#D4D0C8] px-3 py-2 font-mono text-xs"
+                />
+                {previewImages.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {previewImages.map((url, idx) => (
+                      <SafeImage
+                        key={`${url}-${idx}`}
+                        src={url}
+                        alt={`معاينة ${idx + 1}`}
+                        className="h-14 w-16 border border-[#E2DFD9] object-cover bg-[#ECEAE4]"
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium">وصف المنتج</label>
+                <textarea
+                  rows={2}
+                  value={pDesc}
+                  onChange={(e) => setPDesc(e.target.value)}
+                  className="w-full border border-[#D4D0C8] px-3 py-2 text-sm"
+                />
+              </div>
+            </div>
+
+            <button type="submit" className="bg-[#1E1D1B] px-8 py-2.5 text-sm font-medium text-white hover:bg-[#35332E]">
+              {editingId ? 'تحديث المنتج' : 'حفظ المنتج'}
+            </button>
+          </form>
+
+          {barcodeProduct && (
+            <div className="flex flex-col items-center border border-[#E2DFD9] bg-white p-6">
+              <ProductBarcodeLabel
+                code={barcodeProduct.barcode}
+                productName={barcodeProduct.name}
+                dimensions={barcodeProduct.dimensions}
+                sku={barcodeProduct.sku}
+              />
+              <button type="button" onClick={() => setBarcodeProduct(null)} className="mt-3 text-xs underline">
+                إغلاق
+              </button>
+            </div>
+          )}
+
+          <div className="overflow-x-auto border border-[#E2DFD9] bg-white">
+            <table className="w-full text-right text-xs">
+              <thead className="border-b border-[#E2DFD9] bg-[#FAF9F6] text-[#6B6760]">
+                <tr>
+                  <th className="p-3">الصورة</th>
+                  <th className="p-3">المنتج</th>
+                  <th className="p-3">SKU / الباركود</th>
+                  <th className="p-3">القياس / الكارتون</th>
+                  <th className="p-3">الرصيد المخزني</th>
+                  <th className="p-3">المبيع (م² / كارتون)</th>
+                  <th className="p-3">التكلفة</th>
+                  <th className="p-3">تاريخ الإضافة</th>
+                  <th className="p-3">الحالة</th>
+                  <th className="p-3">إجراءات</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E2DFD9]">
+                {products.map((p) => {
+                  const pr = pricingMap[p.id];
+                  const ct = costsMap[p.id];
+                  const inv = inventoryByProduct[p.id] || { cartons: 0, sqm: 0 };
+                  return (
+                    <tr key={p.id}>
+                      <td className="p-2.5">
+                        <SafeImage src={p.imageUrls[0]} alt={p.name} className="h-12 w-14 object-cover bg-[#ECEAE4]" />
+                      </td>
+                      <td className="p-3">
+                        <p className="font-semibold">{p.name}{p.isFeatured ? ' ★' : ''}</p>
+                        <p className="text-[11px] text-[#6B6760]">{p.brand} · {p.origin}{p.finish ? ` · ${p.finish}` : ''}</p>
+                      </td>
+                      <td className="p-3 font-mono text-[11px]" dir="ltr">
+                        <div>{p.sku}</div>
+                        <div className="text-[#6B6760]">{p.barcode}</div>
+                      </td>
+                      <td className="p-3 font-mono tabular-nums">
+                        {p.dimensions} · {p.sqmPerCarton}م² ({p.piecesPerCarton}ق)
+                      </td>
+                      <td className="p-3 font-mono tabular-nums">
+                        <div>{inv.cartons} كارتون</div>
+                        <div className="text-[11px] text-[#6B6760]">{inv.sqm.toFixed(2)} م²</div>
+                      </td>
+                      <td className="p-3 font-mono tabular-nums">
+                        <div>{pr ? formatIQD(pr.pricePerMeter) : '—'} / م²</div>
+                        <div className="text-[#6B6760]">{pr ? formatIQD(pr.pricePerCarton) : '—'} / ك</div>
+                      </td>
+                      <td className="p-3 font-mono tabular-nums text-[#6B6760]">
+                        {ct ? formatIQD(ct.purchaseCostPerCarton) : '—'}
+                      </td>
+                      <td className="p-3 font-mono text-[11px] whitespace-nowrap text-[#6B6760]">
+                        {formatDate(p.createdAt)}
+                      </td>
+                      <td className="p-3">{p.isPublished ? 'منشور' : 'مخفي'}</td>
+                      <td className="p-3">
+                        <div className="flex items-center gap-1.5">
+                          <button type="button" onClick={() => handleEditProduct(p)} className="border border-[#D4D0C8] px-2 py-1 hover:bg-[#F7F6F3]">
+                            تعديل
+                          </button>
+                          <button type="button" onClick={() => setBarcodeProduct(p)} title="باركود" className="border border-[#D4D0C8] p-1 hover:bg-[#F7F6F3]">
+                            <Printer className="h-3.5 w-3.5" />
+                          </button>
+                          <button type="button" onClick={() => toggleProductPublish(p)} title="إخفاء/إظهار" className="border border-[#D4D0C8] p-1 hover:bg-[#F7F6F3]">
+                            {p.isPublished ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                          </button>
+                          <button type="button" onClick={() => deleteProduct(p)} title="حذف" className="border border-red-200 p-1 text-red-700 hover:bg-red-50">
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

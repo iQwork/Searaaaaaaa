@@ -1,0 +1,482 @@
+{
+  "entities": {
+    "SystemOwner": {
+      "title": "SystemOwner",
+      "description": "Root Owner technical controller account. Completely isolated from admins and branch users.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "isActive", "createdAt", "updatedAt"]
+    },
+    "Administrator": {
+      "title": "Administrator",
+      "description": "Main Administrator account provisioned exclusively by Root Owner with granular permissions.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "isActive": { "type": "boolean" },
+        "permissions": {
+          "type": "object",
+          "description": "Granular feature flags granted by Root Owner."
+        },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "isActive", "permissions", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Branch": {
+      "title": "Branch",
+      "description": "Sub-storefront branch or affiliate showroom link tied to the central product catalog.",
+      "type": "object",
+      "properties": {
+        "slug": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 140 },
+        "ownerName": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "city": { "type": "string", "maxLength": 80 },
+        "address": { "type": "string", "maxLength": 260 },
+        "mapUrl": { "type": "string", "maxLength": 500 },
+        "isActive": { "type": "boolean" },
+        "hideAllPrices": { "type": "boolean" },
+        "assignedProductIds": { "type": "array", "description": "Optional allowlist up to 200 products; empty means all published products." },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["slug", "name", "ownerName", "isActive", "hideAllPrices", "createdBy", "createdAt", "updatedAt"]
+    },
+    "BranchUser": {
+      "title": "BranchUser",
+      "description": "Authenticated operator bound to a single branchId. Stores zero passwords.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "branchId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "isActive": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "branchId", "isActive", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Dynamic ceramic and porcelain storefront category.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 400 },
+        "imageUrl": { "type": "string", "maxLength": 600 },
+        "sortOrder": { "type": "number" },
+        "isVisible": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "imageUrl", "sortOrder", "isVisible", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Central catalog item without pricing or internal cost fields (strictly separated).",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 160 },
+        "sku": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "barcode": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "categoryId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "brand": { "type": "string", "maxLength": 120 },
+        "origin": { "type": "string", "maxLength": 80 },
+        "color": { "type": "string", "maxLength": 60 },
+        "design": { "type": "string", "maxLength": 100 },
+        "dimensions": { "type": "string", "maxLength": 60 },
+        "usage": { "type": "string", "maxLength": 100 },
+        "finish": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 1500 },
+        "imageUrls": { "type": "array", "description": "External image URLs only (1-8 URLs)." },
+        "piecesPerCarton": { "type": "number" },
+        "sqmPerCarton": { "type": "number" },
+        "saleUnits": { "type": "array", "description": "Allowed units: carton, sqm, piece." },
+        "availability": { "type": "string", "enum": ["in_stock", "low_stock", "out_of_stock", "pre_order"] },
+        "isPublished": { "type": "boolean" },
+        "isFeatured": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "sku", "barcode", "categoryId", "brand", "origin", "dimensions", "imageUrls", "piecesPerCarton", "sqmPerCarton", "saleUnits", "availability", "isPublished", "createdAt", "updatedAt"]
+    },
+    "ProductPricing": {
+      "title": "ProductPricing",
+      "description": "Main store selling prices in IQD. Readable publicly ONLY when systemSettings/global.showMainStorePrices == true.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "pricePerMeter": { "type": "number" },
+        "pricePerCarton": { "type": "number" },
+        "pricePerPiece": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" }
+      },
+      "required": ["productId", "pricePerMeter", "pricePerCarton", "pricePerPiece", "updatedAt", "updatedBy"]
+    },
+    "ProductCost": {
+      "title": "ProductCost",
+      "description": "Internal purchase cost and wholesale margin data. Strictly Root Owner and Main Admin only.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "purchaseCostPerMeter": { "type": "number" },
+        "purchaseCostPerCarton": { "type": "number" },
+        "shippingCostPerCarton": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" }
+      },
+      "required": ["productId", "purchaseCostPerMeter", "purchaseCostPerCarton", "shippingCostPerCarton", "updatedAt", "updatedBy"]
+    },
+    "BranchPricing": {
+      "title": "BranchPricing",
+      "description": "Custom per-branch selling price matrix in IQD. Strictly Root Owner and permitted Admin only; hidden from branches.",
+      "type": "object",
+      "properties": {
+        "branchId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "pricePerMeter": { "type": "number" },
+        "pricePerCarton": { "type": "number" },
+        "pricePerPiece": { "type": "number" },
+        "isVisibleInBranch": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" }
+      },
+      "required": ["branchId", "productId", "pricePerMeter", "pricePerCarton", "pricePerPiece", "isVisibleInBranch", "updatedAt", "updatedBy"]
+    },
+    "Warehouse": {
+      "title": "Warehouse",
+      "description": "Physical warehouse storing ceramic inventory.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 120 },
+        "location": { "type": "string", "maxLength": 240 },
+        "managerName": { "type": "string", "maxLength": 120 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "location", "isActive", "createdAt"]
+    },
+    "InventoryRecord": {
+      "title": "InventoryRecord",
+      "description": "Centralized stock quantities per product (cartons, sqm, pieces, reserved, damaged, returned).",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "warehouseId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "cartonsAvailable": { "type": "number" },
+        "cartonsReserved": { "type": "number" },
+        "cartonsDamaged": { "type": "number" },
+        "cartonsReturned": { "type": "number" },
+        "sqmPerCarton": { "type": "number" },
+        "piecesPerCarton": { "type": "number" },
+        "totalSqmAvailable": { "type": "number" },
+        "totalPiecesAvailable": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "warehouseId", "cartonsAvailable", "cartonsReserved", "cartonsDamaged", "cartonsReturned", "sqmPerCarton", "piecesPerCarton", "totalSqmAvailable", "totalPiecesAvailable", "updatedAt"]
+    },
+    "InventoryMovement": {
+      "title": "InventoryMovement",
+      "description": "Immutable stock ledger entry. Never deleted or modified.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "warehouseId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["opening", "purchase_in", "sale_out", "damaged", "returned", "adjustment_in", "adjustment_out"] },
+        "cartonsDelta": { "type": "number" },
+        "sqmDelta": { "type": "number" },
+        "piecesDelta": { "type": "number" },
+        "cartonsAfter": { "type": "number" },
+        "referenceId": { "type": "string", "maxLength": 128 },
+        "note": { "type": "string", "maxLength": 400 },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "warehouseId", "type", "cartonsDelta", "sqmDelta", "piecesDelta", "cartonsAfter", "note", "createdBy", "createdAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer order linked to either main_store or an immutable branchId.",
+      "type": "object",
+      "properties": {
+        "orderNumber": { "type": "string", "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sourceType": { "type": "string", "enum": ["main_store", "branch"] },
+        "branchId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "altPhone": { "type": "string", "maxLength": 32 },
+        "governorate": { "type": "string", "maxLength": 80 },
+        "district": { "type": "string", "maxLength": 80 },
+        "area": { "type": "string", "maxLength": 120 },
+        "address": { "type": "string", "maxLength": 300 },
+        "mapLocation": { "type": "string", "maxLength": 400 },
+        "deliveryMethod": { "type": "string", "enum": ["pickup", "delivery"] },
+        "paymentMethod": { "type": "string", "enum": ["cash_on_delivery", "bank_transfer", "showroom_cash"] },
+        "discountCode": { "type": "string", "maxLength": 40 },
+        "discountAmount": { "type": "number" },
+        "subtotal": { "type": "number" },
+        "finalTotal": { "type": "number" },
+        "hasPriceSnapshot": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 600 },
+        "status": { "type": "string", "enum": ["pending", "under_review", "approved", "confirmed", "preparing", "ready", "shipped", "delivered", "rejected", "cancelled"] },
+        "inventoryDeducted": { "type": "boolean" },
+        "invoiceId": { "type": "string", "maxLength": 128 },
+        "itemsSummary": { "type": "array", "description": "Compact bounded line items (1-30 items)." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderNumber", "sourceType", "branchId", "customerName", "phone", "governorate", "deliveryMethod", "paymentMethod", "status", "inventoryDeducted", "hasPriceSnapshot", "subtotal", "discountAmount", "finalTotal", "itemsSummary", "createdAt", "updatedAt"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Deduplicated customer record keyed by normalized phone number.",
+      "type": "object",
+      "properties": {
+        "customerCode": { "type": "string", "maxLength": 40 },
+        "name": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "governorate": { "type": "string", "maxLength": 80 },
+        "address": { "type": "string", "maxLength": 300 },
+        "mapLocation": { "type": "string", "maxLength": 400 },
+        "totalOrders": { "type": "number" },
+        "totalSpent": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "lastOrderAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "phone", "governorate", "totalOrders", "totalSpent", "createdAt"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Ceramic factory/distributor supplier record.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 140 },
+        "company": { "type": "string", "maxLength": 140 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "country": { "type": "string", "maxLength": 80 },
+        "balanceDue": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "phone", "balanceDue", "createdAt"]
+    },
+    "Purchase": {
+      "title": "Purchase",
+      "description": "Supplier purchase entry feeding inventory and accounting.",
+      "type": "object",
+      "properties": {
+        "supplierId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "supplierName": { "type": "string", "maxLength": 140 },
+        "productId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productName": { "type": "string", "maxLength": 160 },
+        "cartons": { "type": "number" },
+        "unitCostPerCarton": { "type": "number" },
+        "transportCost": { "type": "number" },
+        "totalCost": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "remainingAmount": { "type": "number" },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["supplierId", "productId", "cartons", "unitCostPerCarton", "transportCost", "totalCost", "paidAmount", "remainingAmount", "createdBy", "createdAt"]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Printable IQD tax/commercial invoice tied to a confirmed order.",
+      "type": "object",
+      "properties": {
+        "invoiceNumber": { "type": "string", "maxLength": 40 },
+        "orderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderNumber": { "type": "string", "maxLength": 40 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "customerPhone": { "type": "string", "maxLength": 32 },
+        "customerAddress": { "type": "string", "maxLength": 300 },
+        "branchId": { "type": "string", "maxLength": 64 },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "discount": { "type": "number" },
+        "finalTotal": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "remainingAmount": { "type": "number" },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["invoiceNumber", "orderId", "customerName", "items", "subtotal", "discount", "finalTotal", "paidAmount", "remainingAmount", "createdBy", "createdAt"]
+    },
+    "FinancialTransaction": {
+      "title": "FinancialTransaction",
+      "description": "Cashbox and accounting ledger entry distinguishing revenue, COGS, purchases, expenses, and payments.",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["sale_revenue", "cogs", "purchase_payment", "expense", "customer_payment", "refund"] },
+        "direction": { "type": "string", "enum": ["in", "out"] },
+        "amount": { "type": "number" },
+        "referenceId": { "type": "string", "maxLength": 128 },
+        "branchId": { "type": "string", "maxLength": 64 },
+        "description": { "type": "string", "maxLength": 300 },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["type", "direction", "amount", "description", "createdBy", "createdAt"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Operating expense record (salaries, rent, transport, loading, maintenance, other).",
+      "type": "object",
+      "properties": {
+        "category": { "type": "string", "enum": ["salaries", "rent", "transport", "loading", "maintenance", "other"] },
+        "title": { "type": "string", "maxLength": 140 },
+        "amount": { "type": "number" },
+        "note": { "type": "string", "maxLength": 400 },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["category", "title", "amount", "createdBy", "createdAt"]
+    },
+    "Discount": {
+      "title": "Discount",
+      "description": "Promo code for main store orders.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["percent", "fixed"] },
+        "value": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "type", "value", "isActive", "createdAt"]
+    },
+    "Advertisement": {
+      "title": "Advertisement",
+      "description": "Admin-managed promotional banner using external image URLs only.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 360 },
+        "imageUrl": { "type": "string", "maxLength": 600 },
+        "linkUrl": { "type": "string", "maxLength": 500 },
+        "placement": { "type": "string", "enum": ["home_hero", "top_products", "between_products", "inside_categories", "footer_banner"] },
+        "startDate": { "type": "string", "maxLength": 40 },
+        "endDate": { "type": "string", "maxLength": 40 },
+        "isActive": { "type": "boolean" },
+        "showInBranches": { "type": "boolean" },
+        "sortOrder": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "imageUrl", "placement", "isActive", "showInBranches", "sortOrder", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable operational audit log for sensitive admin and owner actions.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorEmail": { "type": "string", "maxLength": 200 },
+        "actorRole": { "type": "string", "enum": ["root_owner", "main_admin", "branch_user"] },
+        "action": { "type": "string", "maxLength": 80 },
+        "targetCollection": { "type": "string", "maxLength": 64 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 400 },
+        "previousValue": { "type": "string", "maxLength": 1000 },
+        "newValue": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorEmail", "actorRole", "action", "targetCollection", "targetId", "summary", "createdAt"]
+    },
+    "SystemSettings": {
+      "title": "SystemSettings",
+      "description": "Global storefront identity, contact, policies, and central price visibility switch.",
+      "type": "object",
+      "properties": {
+        "storeName": { "type": "string", "maxLength": 120 },
+        "storeTagline": { "type": "string", "maxLength": 220 },
+        "description": { "type": "string", "maxLength": 800 },
+        "logoUrl": { "type": "string", "maxLength": 600 },
+        "accentColor": { "type": "string", "maxLength": 20 },
+        "whatsappNumber": { "type": "string", "maxLength": 32 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "address": { "type": "string", "maxLength": 260 },
+        "mapUrl": { "type": "string", "maxLength": 500 },
+        "instagramUrl": { "type": "string", "maxLength": 300 },
+        "facebookUrl": { "type": "string", "maxLength": 300 },
+        "currency": { "type": "string", "maxLength": 10 },
+        "deliveryPolicy": { "type": "string", "maxLength": 800 },
+        "returnPolicy": { "type": "string", "maxLength": 800 },
+        "exchangePolicy": { "type": "string", "maxLength": 800 },
+        "showMainStorePrices": { "type": "boolean" },
+        "showProducts": { "type": "boolean" },
+        "adsEnabled": { "type": "boolean" },
+        "ordersEnabled": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["storeName", "whatsappNumber", "currency", "showMainStorePrices", "showProducts", "ordersEnabled", "updatedAt"]
+    },
+    "BranchVisit": {
+      "title": "BranchVisit",
+      "description": "Anonymous visit tracking event tied to a real active branchId.",
+      "type": "object",
+      "properties": {
+        "branchId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["branchId", "createdAt"]
+    },
+    "OrderStatusHistory": {
+      "title": "OrderStatusHistory",
+      "description": "Subcollection tracking every order status transition and actor.",
+      "type": "object",
+      "properties": {
+        "fromStatus": { "type": "string", "maxLength": 40 },
+        "toStatus": { "type": "string", "maxLength": 40 },
+        "note": { "type": "string", "maxLength": 300 },
+        "actorUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorEmail": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fromStatus", "toStatus", "actorUid", "actorEmail", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/systemOwners/{ownerUid}": { "schema": { "$ref": "#/entities/SystemOwner" }, "description": "Root owner records." },
+    "/administrators/{adminUid}": { "schema": { "$ref": "#/entities/Administrator" }, "description": "Main admin accounts and granular permissions." },
+    "/branches/{branchId}": { "schema": { "$ref": "#/entities/Branch" }, "description": "Sub-storefront branches and affiliate links." },
+    "/branchUsers/{userUid}": { "schema": { "$ref": "#/entities/BranchUser" }, "description": "Branch operators bound to a single branchId." },
+    "/categories/{categoryId}": { "schema": { "$ref": "#/entities/Category" }, "description": "Dynamic storefront categories." },
+    "/products/{productId}": { "schema": { "$ref": "#/entities/Product" }, "description": "Central ceramic catalog (no prices or costs)." },
+    "/productPricing/{productId}": { "schema": { "$ref": "#/entities/ProductPricing" }, "description": "Main store prices isolated behind global showMainStorePrices." },
+    "/productCosts/{productId}": { "schema": { "$ref": "#/entities/ProductCost" }, "description": "Internal purchase cost & margin data." },
+    "/branchPricing/{priceDocId}": { "schema": { "$ref": "#/entities/BranchPricing" }, "description": "Custom per-branch selling prices hidden from branch users." },
+    "/warehouses/{warehouseId}": { "schema": { "$ref": "#/entities/Warehouse" }, "description": "Physical warehouses." },
+    "/inventory/{inventoryId}": { "schema": { "$ref": "#/entities/InventoryRecord" }, "description": "Live centralized stock counts." },
+    "/inventoryMovements/{movementId}": { "schema": { "$ref": "#/entities/InventoryMovement" }, "description": "Immutable inventory ledger." },
+    "/orders/{orderId}": { "schema": { "$ref": "#/entities/Order" }, "description": "Customer orders from main store or branches." },
+    "/orders/{orderId}/statusHistory/{historyId}": { "schema": { "$ref": "#/entities/OrderStatusHistory" }, "description": "Audit trail of order status transitions." },
+    "/customers/{customerId}": { "schema": { "$ref": "#/entities/Customer" }, "description": "Deduplicated customer database." },
+    "/suppliers/{supplierId}": { "schema": { "$ref": "#/entities/Supplier" }, "description": "Ceramic suppliers." },
+    "/purchases/{purchaseId}": { "schema": { "$ref": "#/entities/Purchase" }, "description": "Supplier purchase invoices." },
+    "/invoices/{invoiceId}": { "schema": { "$ref": "#/entities/Invoice" }, "description": "Printable customer invoices." },
+    "/financialTransactions/{txId}": { "schema": { "$ref": "#/entities/FinancialTransaction" }, "description": "Accounting cashbox & P&L ledger." },
+    "/expenses/{expenseId}": { "schema": { "$ref": "#/entities/Expense" }, "description": "Operating expenses." },
+    "/discounts/{discountId}": { "schema": { "$ref": "#/entities/Discount" }, "description": "Promo codes." },
+    "/advertisements/{adId}": { "schema": { "$ref": "#/entities/Advertisement" }, "description": "Promotional banners." },
+    "/auditLogs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Immutable admin/owner audit logs." },
+    "/systemSettings/{settingId}": { "schema": { "$ref": "#/entities/SystemSettings" }, "description": "Global storefront settings." },
+    "/branchVisits/{visitId}": { "schema": { "$ref": "#/entities/BranchVisit" }, "description": "Branch visit analytics events." }
+  }
+}
