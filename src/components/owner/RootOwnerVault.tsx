@@ -13,7 +13,32 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { Copy, Lock, LogOut, QrCode, ShieldCheck, Trash2, UserPlus, Check, RefreshCw } from 'lucide-react';
+import { deleteApp, initializeApp } from 'firebase/app';
+import {
+  createUserWithEmailAndPassword,
+  getAuth,
+  sendEmailVerification,
+  signOut as fbSignOut,
+  updateProfile,
+} from 'firebase/auth';
+import {
+  Check,
+  Copy,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Lock,
+  LogOut,
+  Mail,
+  Pencil,
+  QrCode,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  UserPlus,
+} from 'lucide-react';
+import firebaseConfig from '../../../firebase-applet-config.json';
 import { auth, db, ROOT_OWNER_EMAIL, writeAuditLog } from '../../firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { useStore } from '../../contexts/StoreContext';
@@ -65,8 +90,88 @@ const DEFAULT_ADMIN_PERMS: AdminPermissions = {
   canManageSettings: true,
 };
 
+const ALL_ON_PERMS: AdminPermissions = {
+  canTogglePrices: true,
+  canManageBranches: true,
+  canManageBranchPricing: true,
+  canManageInventory: true,
+  canManageAccounting: true,
+  canManageCatalog: true,
+  canManageOrders: true,
+  canManageAds: true,
+  canManageSettings: true,
+};
+
+const ALL_OFF_PERMS: AdminPermissions = {
+  canTogglePrices: false,
+  canManageBranches: false,
+  canManageBranchPricing: false,
+  canManageInventory: false,
+  canManageAccounting: false,
+  canManageCatalog: false,
+  canManageOrders: false,
+  canManageAds: false,
+  canManageSettings: false,
+};
+
+const ADMIN_PERM_PRESETS: { id: string; label: string; perms: AdminPermissions }[] = [
+  { id: 'full', label: 'صلاحيات كاملة (9/9)', perms: ALL_ON_PERMS },
+  {
+    id: 'sales',
+    label: 'مبيعات وطلبات',
+    perms: { ...ALL_OFF_PERMS, canManageOrders: true, canTogglePrices: true },
+  },
+  {
+    id: 'inventory',
+    label: 'مخزون وكتالوج',
+    perms: { ...ALL_OFF_PERMS, canManageCatalog: true, canManageInventory: true },
+  },
+  {
+    id: 'accounting',
+    label: 'محاسب ومالية',
+    perms: { ...ALL_OFF_PERMS, canManageAccounting: true, canManageOrders: true },
+  },
+  {
+    id: 'branches',
+    label: 'فروع وتسعير',
+    perms: { ...ALL_OFF_PERMS, canManageBranches: true, canManageBranchPricing: true, canTogglePrices: true },
+  },
+  { id: 'none', label: 'إلغاء الكل', perms: ALL_OFF_PERMS },
+];
+
+function generateStrongPassword(length = 14): string {
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnpqrstuvwxyz';
+  const digits = '23456789';
+  const symbols = '!@#$%*?-_';
+  const all = upper + lower + digits + symbols;
+  const arr = new Uint32Array(length);
+  crypto.getRandomValues(arr);
+  const chars = [
+    upper[arr[0] % upper.length],
+    lower[arr[1] % lower.length],
+    digits[arr[2] % digits.length],
+    symbols[arr[3] % symbols.length],
+  ];
+  for (let i = 4; i < length; i++) {
+    chars.push(all[arr[i] % all.length]);
+  }
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = arr[i] % (i + 1);
+    const tmp = chars[i];
+    chars[i] = chars[j];
+    chars[j] = tmp;
+  }
+  return chars.join('');
+}
+
+function countEnabledPerms(perms?: AdminPermissions): number {
+  if (!perms) return 0;
+  return PERM_LABELS.reduce((sum, p) => sum + (perms[p.key] ? 1 : 0), 0);
+}
+
 export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => void }) {
-  const { user, role, signInWithGoogle, logout } = useAuth();
+  const { user, role, signInWithGoogle, sendPasswordReset, logout } = useAuth();
   const { products, settings, refreshCatalog } = useStore();
 
   const [googleBusy, setGoogleBusy] = useState(false);
@@ -106,10 +211,25 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
   const [editBranchAllowPriceToggle, setEditBranchAllowPriceToggle] = useState(false);
   const [notice, setNotice] = useState('');
 
-  // New Admin invite form (zero UID needed!)
+  // New Admin creation form (email + optional password + full granular multi-permissions)
   const [adminEmail, setAdminEmail] = useState('');
   const [adminName, setAdminName] = useState('');
+  const [adminPassword, setAdminPassword] = useState('');
+  const [showAdminPassword, setShowAdminPassword] = useState(false);
   const [adminPerms, setAdminPerms] = useState<AdminPermissions>(DEFAULT_ADMIN_PERMS);
+  const [adminCreateBusy, setAdminCreateBusy] = useState(false);
+  const [adminCreateError, setAdminCreateError] = useState('');
+  const [adminProviderDisabled, setAdminProviderDisabled] = useState(false);
+  const [createdAdminCreds, setCreatedAdminCreds] = useState<{
+    email: string;
+    displayName: string;
+    password: string;
+    permsCount: number;
+    verificationSent: boolean;
+  } | null>(null);
+  const [editingAdminUid, setEditingAdminUid] = useState<string | null>(null);
+  const [editingAdminName, setEditingAdminName] = useState('');
+  const [confirmDeleteAdminUid, setConfirmDeleteAdminUid] = useState<string | null>(null);
 
   // New Branch form
   const [branchSlug, setBranchSlug] = useState('');
@@ -227,35 +347,232 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
     }
   };
 
+  const savePendingAdminInvite = async (cleanEmail: string, displayName: string, perms: AdminPermissions) => {
+    if (!user) return;
+    const inviteId = emailToInviteId(cleanEmail);
+    await setDoc(doc(db, 'pendingInvites', inviteId), {
+      email: cleanEmail,
+      displayName,
+      targetRole: 'main_admin',
+      permissions: perms,
+      isActive: true,
+      createdBy: user.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await writeAuditLog({
+      actorRole: 'root_owner',
+      action: 'invite_admin',
+      targetCollection: 'pendingInvites',
+      targetId: inviteId,
+      summary: `إنشاء دعوة مدير رئيسي فورية: ${cleanEmail} (${countEnabledPerms(perms)}/9 صلاحيات)`,
+    });
+  };
+
   const handleCreateAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
+    setAdminCreateError('');
+    setAdminProviderDisabled(false);
+    setCreatedAdminCreds(null);
+
     const cleanEmail = adminEmail.trim().toLowerCase();
-    const inviteId = emailToInviteId(cleanEmail);
+    const cleanName = adminName.trim();
+    const cleanPass = adminPassword;
+
+    if (!cleanEmail || !cleanName) {
+      setAdminCreateError('أدخل الاسم الكامل والبريد الإلكتروني للمدير.');
+      return;
+    }
+
+    if (cleanPass.length > 0 && cleanPass.length < 8) {
+      setAdminCreateError('يجب أن لا تقل كلمة المرور عن 8 أحرف وأرقام.');
+      return;
+    }
+
+    setAdminCreateBusy(true);
     try {
-      await setDoc(doc(db, 'pendingInvites', inviteId), {
-        email: cleanEmail,
-        displayName: adminName.trim(),
-        targetRole: 'main_admin',
-        permissions: adminPerms,
-        isActive: true,
-        createdBy: user.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      await writeAuditLog({
-        actorRole: 'root_owner',
-        action: 'invite_admin',
-        targetCollection: 'pendingInvites',
-        targetId: inviteId,
-        summary: `إنشاء دعوة مدير رئيسي فورية: ${cleanEmail}`,
-      });
+      // Case 1: Password provided -> Create real Firebase Auth user via an isolated secondary app
+      if (cleanPass.length >= 8) {
+        const tempAppName = `admin-creator-${Date.now()}`;
+        const secondaryApp = initializeApp(firebaseConfig, tempAppName);
+        const secondaryAuth = getAuth(secondaryApp);
+        try {
+          const cred = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, cleanPass);
+          await updateProfile(cred.user, { displayName: cleanName }).catch(() => {});
+          let verificationSent = false;
+          try {
+            await sendEmailVerification(cred.user);
+            verificationSent = true;
+          } catch {
+            verificationSent = false;
+          }
+          const newUid = cred.user.uid;
+          await setDoc(doc(db, 'administrators', newUid), {
+            uid: newUid,
+            email: cleanEmail,
+            displayName: cleanName,
+            isActive: true,
+            permissions: { ...adminPerms },
+            createdBy: user.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          await writeAuditLog({
+            actorRole: 'root_owner',
+            action: 'create_admin_account',
+            targetCollection: 'administrators',
+            targetId: newUid,
+            summary: `إنشاء حساب مدير معرض مع كلمة مرور وصلاحيات (${countEnabledPerms(adminPerms)}/9): ${cleanEmail}`,
+          });
+          setCreatedAdminCreds({
+            email: cleanEmail,
+            displayName: cleanName,
+            password: cleanPass,
+            permsCount: countEnabledPerms(adminPerms),
+            verificationSent,
+          });
+          setAdminEmail('');
+          setAdminName('');
+          setAdminPassword('');
+          setNotice(`تم إنشاء حساب المدير (${cleanEmail}) وحفظ جميع صلاحياته بنجاح.`);
+          await loadVaultData();
+          return;
+        } catch (err: unknown) {
+          const code =
+            typeof err === 'object' && err !== null && 'code' in err
+              ? String((err as { code?: unknown }).code)
+              : '';
+          if (code === 'auth/operation-not-allowed' || code.includes('PASSWORD_LOGIN_DISABLED')) {
+            setAdminProviderDisabled(true);
+            setAdminCreateError(
+              'تسجيل الدخول بالبريد وكلمة المرور (Email/Password) غير مفعّل بعد في Firebase Authentication. فعّله بنقرة من الرابط أدناه، أو احفظ الصلاحيات الآن كدعوة جاهزة.'
+            );
+            return;
+          }
+          if (code === 'auth/email-already-in-use') {
+            await savePendingAdminInvite(cleanEmail, cleanName, adminPerms);
+            setAdminCreateError(
+              'هذا البريد مسجّل مسبقاً في Firebase Authentication. تم حفظ صلاحياته كدعوة فورية، ويمكنك إرسال رابط إعادة تعيين كلمة المرور له.'
+            );
+            await loadVaultData();
+            return;
+          }
+          if (code === 'auth/weak-password') {
+            setAdminCreateError('كلمة المرور ضعيفة حسب سياسة الأمان. استخدم زر «توليد كلمة مرور قوية».');
+            return;
+          }
+          if (code === 'auth/invalid-email') {
+            setAdminCreateError('صيغة البريد الإلكتروني غير صحيحة.');
+            return;
+          }
+          setAdminCreateError(err instanceof Error ? err.message : 'تعذر إنشاء حساب المدير.');
+          return;
+        } finally {
+          await fbSignOut(secondaryAuth).catch(() => {});
+          await deleteApp(secondaryApp).catch(() => {});
+        }
+      }
+
+      // Case 2: No password -> Save instant pending invite with exact granular permissions
+      await savePendingAdminInvite(cleanEmail, cleanName, adminPerms);
       setAdminEmail('');
       setAdminName('');
-      setNotice(`تم تفعيل حساب المدير (${cleanEmail})! بمجرد دخوله بالبريد وكلمة المرور عبر /admin ستُمنح له الصلاحيات تلقائياً.`);
+      setNotice(
+        `تم حفظ دعوة المدير (${cleanEmail}) بـ ${countEnabledPerms(adminPerms)} من 9 صلاحيات. بمجرد دخوله عبر /admin ستُفعَّل تلقائياً.`
+      );
       await loadVaultData();
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'فشل إنشاء دعوة المدير.');
+      setAdminCreateError(err instanceof Error ? err.message : 'فشل حفظ بيانات المدير.');
+    } finally {
+      setAdminCreateBusy(false);
+    }
+  };
+
+  const handleSaveInviteOnly = async () => {
+    if (!user) return;
+    const cleanEmail = adminEmail.trim().toLowerCase();
+    const cleanName = adminName.trim();
+    if (!cleanEmail || !cleanName) {
+      setAdminCreateError('أدخل الاسم الكامل والبريد الإلكتروني أولاً.');
+      return;
+    }
+    setAdminCreateBusy(true);
+    setAdminCreateError('');
+    try {
+      await savePendingAdminInvite(cleanEmail, cleanName, adminPerms);
+      setAdminEmail('');
+      setAdminName('');
+      setAdminPassword('');
+      setNotice(`تم حفظ صلاحيات المدير (${cleanEmail}) كدعوة جاهزة (${countEnabledPerms(adminPerms)}/9).`);
+      await loadVaultData();
+    } catch (err) {
+      setAdminCreateError(err instanceof Error ? err.message : 'تعذر حفظ الدعوة.');
+    } finally {
+      setAdminCreateBusy(false);
+    }
+  };
+
+  const handleSaveAdminName = async (a: AdministratorRecord) => {
+    const clean = editingAdminName.trim();
+    if (!clean) return;
+    await updateDoc(doc(db, 'administrators', a.uid), {
+      displayName: clean.slice(0, 120),
+      updatedAt: serverTimestamp(),
+    });
+    await writeAuditLog({
+      actorRole: 'root_owner',
+      action: 'update_admin_name',
+      targetCollection: 'administrators',
+      targetId: a.uid,
+      summary: `تعديل اسم المدير ${a.email} إلى: ${clean}`,
+    });
+    setEditingAdminUid(null);
+    setEditingAdminName('');
+    setNotice(`تم تحديث اسم المدير (${a.email}).`);
+    await loadVaultData();
+  };
+
+  const handleSetAllAdminPerms = async (a: AdministratorRecord, nextPerms: AdminPermissions) => {
+    await updateDoc(doc(db, 'administrators', a.uid), {
+      permissions: { ...nextPerms },
+      updatedAt: serverTimestamp(),
+    });
+    await writeAuditLog({
+      actorRole: 'root_owner',
+      action: 'update_admin_permissions',
+      targetCollection: 'administrators',
+      targetId: a.uid,
+      summary: `تحديث صلاحيات المدير ${a.email} (${countEnabledPerms(nextPerms)}/9)`,
+    });
+    setNotice(`تم تحديث صلاحيات المدير (${a.email}) إلى ${countEnabledPerms(nextPerms)} من 9.`);
+    await loadVaultData();
+  };
+
+  const handleDeleteAdmin = async (a: AdministratorRecord) => {
+    try {
+      await deleteDoc(doc(db, 'administrators', a.uid));
+      await writeAuditLog({
+        actorRole: 'root_owner',
+        action: 'delete_admin',
+        targetCollection: 'administrators',
+        targetId: a.uid,
+        summary: `حذف سجل صلاحيات المدير: ${a.email}`,
+      });
+      setConfirmDeleteAdminUid(null);
+      setNotice(`تم حذف صلاحيات المدير (${a.email}) نهائياً.`);
+      await loadVaultData();
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'تعذر حذف حساب المدير.');
+    }
+  };
+
+  const handleSendAdminResetEmail = async (email: string) => {
+    try {
+      await sendPasswordReset(email);
+      setNotice(`تم إرسال رابط إعادة تعيين كلمة المرور إلى بريد المدير: ${email}.`);
+    } catch {
+      setNotice('تعذر إرسال رابط إعادة تعيين كلمة المرور الآن. تأكد من تفعيل Email/Password في Firebase.');
     }
   };
 
@@ -279,6 +596,13 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
     await updateDoc(doc(db, 'administrators', a.uid), {
       permissions: nextPerms,
       updatedAt: serverTimestamp(),
+    });
+    await writeAuditLog({
+      actorRole: 'root_owner',
+      action: 'toggle_admin_permission',
+      targetCollection: 'administrators',
+      targetId: a.uid,
+      summary: `تعديل صلاحية (${key}) للمدير ${a.email}: ${nextPerms[key] ? 'مفعّلة' : 'موقوفة'}`,
     });
     await loadVaultData();
   };
@@ -719,49 +1043,190 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
         {tab === 'admins' && (
           <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
             <form onSubmit={handleCreateAdmin} className="space-y-4 border border-[#2E2C28] bg-[#1C1A17] p-6 lg:col-span-5">
-              <h2 className="flex items-center gap-2 text-base font-semibold">
-                <UserPlus className="h-4 w-4 text-[#D8CBB8]" />
-                دعوة / إضافة مدير رئيسي (تفعيل فوري)
-              </h2>
-              <p className="text-xs leading-relaxed text-[#A39E93]">
-                أدخل البريد الإلكتروني والاسم فقط (دون الحاجة لأي UID). بمجرد دخوله بالبريد وكلمة المرور في <span className="font-mono" dir="ltr">/admin</span> تُفعَّل صلاحياته تلقائياً.
-              </p>
-              <input
-                required
-                type="email"
-                placeholder="البريد الإلكتروني"
-                value={adminEmail}
-                onChange={(e) => setAdminEmail(e.target.value)}
-                dir="ltr"
-                className="w-full border border-[#3E3B35] bg-[#141311] px-3 py-2 text-sm text-white"
-              />
-              <input
-                required
-                placeholder="الاسم الكامل للمدير"
-                value={adminName}
-                onChange={(e) => setAdminName(e.target.value)}
-                className="w-full border border-[#3E3B35] bg-[#141311] px-3 py-2 text-sm text-white"
-              />
-              <div className="space-y-2 border-t border-[#2E2C28] pt-3">
-                <p className="text-xs font-medium text-[#D8CBB8]">الصلاحيات الدقيقة:</p>
-                {PERM_LABELS.map((p) => (
-                  <label key={p.key} className="flex items-center gap-2 text-xs text-[#D8D4CC]">
-                    <input
-                      type="checkbox"
-                      checked={adminPerms[p.key]}
-                      onChange={(e) =>
-                        setAdminPerms((prev) => ({ ...prev, [p.key]: e.target.checked }))
-                      }
-                    />
-                    {p.label}
-                  </label>
-                ))}
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="flex items-center gap-2 text-base font-semibold">
+                  <UserPlus className="h-4 w-4 text-[#D8CBB8]" />
+                  إضافة مدير لوحة معرض (حساب كامل)
+                </h2>
+                <span className="border border-[#3E3B35] bg-[#141311] px-2 py-0.5 font-mono text-[10px] text-[#D8CBB8]">
+                  {countEnabledPerms(adminPerms)} / 9
+                </span>
               </div>
+              <p className="text-xs leading-relaxed text-[#A39E93]">
+                أدخل اسم المدير وبريده وكلمة مروره وحدد صلاحياته الدقيقة، وسيُنشأ حسابه مباشرة دون تسجيل خروجك من Google.
+              </p>
+
+              <div className="space-y-2.5">
+                <input
+                  required
+                  placeholder="الاسم الكامل للمدير"
+                  value={adminName}
+                  onChange={(e) => setAdminName(e.target.value)}
+                  className="w-full border border-[#3E3B35] bg-[#141311] px-3 py-2 text-sm text-white focus:border-[#D8CBB8] focus:outline-none"
+                />
+                <input
+                  required
+                  type="email"
+                  placeholder="البريد الإلكتروني للمدير"
+                  value={adminEmail}
+                  onChange={(e) => setAdminEmail(e.target.value)}
+                  dir="ltr"
+                  className="w-full border border-[#3E3B35] bg-[#141311] px-3 py-2 text-sm text-white focus:border-[#D8CBB8] focus:outline-none"
+                />
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-[11px] text-[#C4BFB5]">
+                      كلمة مرور الدخول (8 أحرف فأكثر — أو اتركها فارغة لحفظ دعوة فقط)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAdminPassword(generateStrongPassword(14));
+                        setShowAdminPassword(true);
+                      }}
+                      className="flex items-center gap-1 text-[11px] text-[#D8CBB8] hover:text-white"
+                    >
+                      <Sparkles className="h-3 w-3" />
+                      توليد قوية
+                    </button>
+                  </div>
+                  <div className="relative">
+                    <input
+                      type={showAdminPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      placeholder="كلمة المرور لحساب المدير"
+                      value={adminPassword}
+                      onChange={(e) => setAdminPassword(e.target.value)}
+                      dir="ltr"
+                      className="w-full border border-[#3E3B35] bg-[#141311] py-2 pr-3 pl-10 font-mono text-sm text-white focus:border-[#D8CBB8] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowAdminPassword((v) => !v)}
+                      aria-label={showAdminPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                      className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[#8E8A82] hover:text-white"
+                    >
+                      {showAdminPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-3 border-t border-[#2E2C28] pt-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-medium text-[#D8CBB8]">الصلاحيات المتعددة الدقيقة:</p>
+                  <span className="text-[11px] text-[#8E8A82]">مفعّل: {countEnabledPerms(adminPerms)} من 9</span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {ADMIN_PERM_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => setAdminPerms({ ...preset.perms })}
+                      className="border border-[#3E3B35] bg-[#141311] px-2 py-1 text-[10px] text-[#C4BFB5] transition hover:border-[#D8CBB8] hover:text-white"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="space-y-1.5">
+                  {PERM_LABELS.map((p) => (
+                    <label
+                      key={p.key}
+                      className={`flex cursor-pointer items-center gap-2.5 border px-2.5 py-2 text-xs transition ${
+                        adminPerms[p.key]
+                          ? 'border-[#D8CBB8]/60 bg-[#26231F] text-[#F7F6F3]'
+                          : 'border-[#2E2C28] bg-[#141311] text-[#8E8A82] hover:text-[#D8D4CC]'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={adminPerms[p.key]}
+                        onChange={(e) =>
+                          setAdminPerms((prev) => ({ ...prev, [p.key]: e.target.checked }))
+                        }
+                        className="accent-[#D8CBB8]"
+                      />
+                      <span>{p.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              {adminCreateError && (
+                <div className="space-y-2 border border-red-900/50 bg-red-950/40 p-3 text-xs leading-relaxed text-red-200">
+                  <p>{adminCreateError}</p>
+                  {adminProviderDisabled && (
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <a
+                        href={`https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="border border-amber-500/60 bg-amber-950/40 px-2.5 py-1 text-[11px] font-medium text-amber-100 hover:bg-amber-900/50"
+                      >
+                        تفعيل Email/Password في Firebase ←
+                      </a>
+                      <button
+                        type="button"
+                        disabled={adminCreateBusy}
+                        onClick={() => void handleSaveInviteOnly()}
+                        className="border border-[#D8CBB8]/60 bg-[#2A2824] px-2.5 py-1 text-[11px] text-[#F7F6F3] hover:bg-[#3E3B35]"
+                      >
+                        حفظ الصلاحيات كدعوة الآن
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {createdAdminCreds && (
+                <div className="space-y-2 border border-emerald-700/60 bg-emerald-950/35 p-3.5 text-xs text-emerald-100">
+                  <p className="font-semibold">تم إنشاء حساب المدير بنجاح ({createdAdminCreds.permsCount}/9 صلاحيات)</p>
+                  <div className="space-y-1 border border-emerald-800/50 bg-[#141311] p-2.5 font-mono text-[11px]" dir="ltr">
+                    <p>Email: {createdAdminCreds.email}</p>
+                    <p>Password: {createdAdminCreds.password}</p>
+                    <p>URL: {buildAppUrl('/admin')}</p>
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-emerald-200/90">
+                    {createdAdminCreds.verificationSent
+                      ? 'تم إرسال رسالة تأكيد البريد للمدير؛ يضغط رابط التأكيد مرة واحدة قبل أول دخول في /admin.'
+                      : 'اطلب من المدير الدخول عبر /admin وإعادة إرسال رابط تأكيد البريد عند أول تسجيل دخول.'}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const text = `بيانات الدخول للوحة إدارة المعرض:\nالرابط: ${buildAppUrl('/admin')}\nالبريد: ${createdAdminCreds.email}\nكلمة المرور: ${createdAdminCreds.password}`;
+                        await navigator.clipboard.writeText(text).catch(() => {});
+                        setNotice('تم نسخ بيانات دخول المدير كاملة.');
+                      }}
+                      className="flex items-center gap-1 border border-emerald-600/60 bg-emerald-900/40 px-2.5 py-1.5 text-[11px] hover:bg-emerald-800/50"
+                    >
+                      <Copy className="h-3 w-3" />
+                      نسخ بيانات الدخول
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCreatedAdminCreds(null)}
+                      className="border border-emerald-800/60 px-2.5 py-1.5 text-[11px] hover:bg-emerald-900/30"
+                    >
+                      إخفاء كلمة المرور
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <button
                 type="submit"
-                className="w-full bg-[#F7F6F3] py-2.5 text-sm font-medium text-[#171717] hover:bg-white"
+                disabled={adminCreateBusy}
+                className="flex w-full items-center justify-center gap-2 bg-[#F7F6F3] py-2.5 text-sm font-semibold text-[#171717] transition hover:bg-white disabled:opacity-50"
               >
-                إرسال وتفعيل دعوة المدير
+                <KeyRound className="h-4 w-4" />
+                {adminCreateBusy
+                  ? 'جارٍ إنشاء الحساب وحفظ الصلاحيات...'
+                  : adminPassword.trim().length >= 8
+                  ? 'إنشاء حساب المدير وكلمة المرور الآن'
+                  : 'حفظ دعوة المدير بالصلاحيات المحددة'}
               </button>
               <button
                 type="button"
@@ -780,10 +1245,13 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
                   {pendingInvites
                     .filter((i) => i.targetRole === 'main_admin')
                     .map((inv) => (
-                      <div key={inv.id} className="flex items-center justify-between border border-[#2E2C28] bg-[#141311] px-3 py-2 text-xs">
+                      <div key={inv.id} className="flex flex-wrap items-center justify-between gap-2 border border-[#2E2C28] bg-[#141311] px-3 py-2 text-xs">
                         <div>
                           <span className="font-medium text-white">{inv.displayName}</span>
                           <span className="mr-2 font-mono text-[#A39E93]" dir="ltr">{inv.email}</span>
+                          <span className="mr-2 border border-[#3E3B35] px-1.5 py-0.5 font-mono text-[10px] text-[#D8CBB8]">
+                            {countEnabledPerms(inv.permissions)}/9
+                          </span>
                         </div>
                         <button
                           type="button"
@@ -804,44 +1272,156 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
                   لا توجد حسابات مديرين مضافة بعد. (حساب المبرمج يملك صلاحية الوصول للوحة الإدارة تلقائياً).
                 </p>
               ) : (
-                admins.map((a) => (
-                  <div key={a.uid} className="border border-[#2E2C28] bg-[#1C1A17] p-5">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div>
-                        <p className="font-semibold text-white">{a.displayName}</p>
-                        <p className="font-mono text-xs text-[#A39E93]" dir="ltr">
-                          {a.email} · {a.uid}
-                        </p>
+                admins.map((a) => {
+                  const enabledCount = countEnabledPerms(a.permissions);
+                  const isEditingName = editingAdminUid === a.uid;
+                  const isConfirmingDelete = confirmDeleteAdminUid === a.uid;
+                  return (
+                    <div key={a.uid} className="border border-[#2E2C28] bg-[#1C1A17] p-5">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          {isEditingName ? (
+                            <div className="flex items-center gap-2">
+                              <input
+                                value={editingAdminName}
+                                onChange={(e) => setEditingAdminName(e.target.value)}
+                                className="border border-[#D8CBB8] bg-[#141311] px-2.5 py-1 text-sm text-white focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => void handleSaveAdminName(a)}
+                                className="bg-[#F7F6F3] px-2.5 py-1 text-xs font-medium text-[#171717]"
+                              >
+                                حفظ
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingAdminUid(null)}
+                                className="border border-[#3E3B35] px-2.5 py-1 text-xs text-[#A39E93]"
+                              >
+                                إلغاء
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-2">
+                              <p className="font-semibold text-white">{a.displayName}</p>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingAdminUid(a.uid);
+                                  setEditingAdminName(a.displayName);
+                                }}
+                                title="تعديل الاسم"
+                                className="text-[#8E8A82] hover:text-white"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </button>
+                              <span
+                                className={`px-2 py-0.5 text-[10px] font-medium ${
+                                  a.isActive ? 'bg-emerald-900/50 text-emerald-200' : 'bg-red-900/50 text-red-200'
+                                }`}
+                              >
+                                {a.isActive ? 'نشط' : 'معطّل'}
+                              </span>
+                              <span className="border border-[#3E3B35] px-1.5 py-0.5 font-mono text-[10px] text-[#D8CBB8]">
+                                {enabledCount}/9 صلاحيات
+                              </span>
+                            </div>
+                          )}
+                          <p className="mt-1 font-mono text-[11px] text-[#A39E93]" dir="ltr">
+                            {a.email} · {a.uid}
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleSendAdminResetEmail(a.email)}
+                            className="flex items-center gap-1 border border-[#3E3B35] px-2.5 py-1.5 text-[11px] text-[#D8D4CC] hover:bg-[#2A2824]"
+                            title="إرسال رابط تغيير كلمة المرور للمدير"
+                          >
+                            <Mail className="h-3 w-3" />
+                            إعادة تعيين كلمة المرور
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void toggleAdminActive(a)}
+                            className={`px-2.5 py-1.5 text-[11px] font-medium ${
+                              a.isActive ? 'bg-amber-900/50 text-amber-200' : 'bg-emerald-900/50 text-emerald-200'
+                            }`}
+                          >
+                            {a.isActive ? 'تعطيل' : 'تفعيل'}
+                          </button>
+                          {isConfirmingDelete ? (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteAdmin(a)}
+                                className="bg-red-700 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-red-600"
+                              >
+                                تأكيد الحذف
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteAdminUid(null)}
+                                className="border border-[#3E3B35] px-2 py-1.5 text-[11px] text-[#A39E93]"
+                              >
+                                إلغاء
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteAdminUid(a.uid)}
+                              className="border border-red-900/50 p-1.5 text-red-300 hover:bg-red-950/50"
+                              title="حذف صلاحيات المدير"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => toggleAdminActive(a)}
-                        className={`px-3 py-1.5 text-xs font-medium ${
-                          a.isActive ? 'bg-red-900/50 text-red-200' : 'bg-emerald-900/50 text-emerald-200'
-                        }`}
-                      >
-                        {a.isActive ? 'تعطيل الحساب' : 'إعادة التفعيل'}
-                      </button>
+
+                      <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[#2E2C28] pt-3">
+                        <span className="text-[11px] text-[#A39E93]">التحكم الفوري بالصلاحيات:</span>
+                        <div className="flex flex-wrap gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleSetAllAdminPerms(a, ALL_ON_PERMS)}
+                            className="border border-[#3E3B35] px-2 py-0.5 text-[10px] text-[#D8D4CC] hover:border-[#D8CBB8]"
+                          >
+                            تحديد الكل
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleSetAllAdminPerms(a, ALL_OFF_PERMS)}
+                            className="border border-[#3E3B35] px-2 py-0.5 text-[10px] text-[#A39E93] hover:text-white"
+                          >
+                            إلغاء الكل
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        {PERM_LABELS.map((p) => (
+                          <button
+                            key={p.key}
+                            type="button"
+                            onClick={() => void toggleAdminPerm(a, p.key)}
+                            className={`flex items-center justify-between border px-2.5 py-1.5 text-right text-xs transition ${
+                              a.permissions?.[p.key]
+                                ? 'border-[#D8CBB8] bg-[#26231F] text-[#F7F6F3]'
+                                : 'border-[#2E2C28] bg-[#141311] text-[#7D7970] hover:text-[#D8D4CC]'
+                            }`}
+                          >
+                            <span>{p.label}</span>
+                            {a.permissions?.[p.key] && <Check className="h-3.5 w-3.5 shrink-0 text-[#D8CBB8]" />}
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                    <div className="mt-4 grid grid-cols-1 gap-2 border-t border-[#2E2C28] pt-3 sm:grid-cols-2">
-                      {PERM_LABELS.map((p) => (
-                        <button
-                          key={p.key}
-                          type="button"
-                          onClick={() => toggleAdminPerm(a, p.key)}
-                          className={`flex items-center justify-between border px-2.5 py-1.5 text-xs ${
-                            a.permissions?.[p.key]
-                              ? 'border-[#D8CBB8] text-[#F7F6F3]'
-                              : 'border-[#2E2C28] text-[#7D7970]'
-                          }`}
-                        >
-                          <span>{p.label}</span>
-                          {a.permissions?.[p.key] && <Check className="h-3.5 w-3.5 text-[#D8CBB8]" />}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>

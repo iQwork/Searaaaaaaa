@@ -1,4 +1,5 @@
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { sendEmailVerification } from 'firebase/auth';
 import {
   collection,
   getCountFromServer,
@@ -145,6 +146,49 @@ const STATUS_BADGE_CLASS: Record<string, string> = {
 
 const CHART_COLORS = ['#18181B', '#3F3F46', '#71717A', '#A1A1AA', '#D4D4D8'];
 
+function canAccessAdminSection(
+  target: AdminSection,
+  role: string,
+  perms: {
+    canTogglePrices: boolean;
+    canManageBranches: boolean;
+    canManageBranchPricing: boolean;
+    canManageInventory: boolean;
+    canManageAccounting: boolean;
+    canManageCatalog: boolean;
+    canManageOrders: boolean;
+    canManageAds: boolean;
+    canManageSettings: boolean;
+  }
+): boolean {
+  if (role === 'root_owner') return true;
+  if (role !== 'main_admin') return false;
+  switch (target) {
+    case 'overview':
+      return true;
+    case 'orders':
+      return perms.canManageOrders;
+    case 'customers':
+      return perms.canManageOrders || perms.canManageAccounting;
+    case 'branches':
+      return perms.canManageBranches || perms.canManageBranchPricing || perms.canTogglePrices;
+    case 'catalog':
+      return perms.canManageCatalog;
+    case 'inventory':
+      return perms.canManageInventory;
+    case 'accounting':
+      return perms.canManageAccounting;
+    case 'ads':
+      return perms.canManageAds;
+    case 'audit':
+      return perms.canManageSettings;
+    case 'settings':
+      return perms.canManageSettings;
+    default:
+      return false;
+  }
+}
+
 export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => void }) {
   const { user, role, permissions, signInWithEmail, sendPasswordReset, logout } = useAuth();
   const { settings, categories, products, pricingMap, refreshCatalog } = useStore();
@@ -158,6 +202,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
   const [loginErr, setLoginErr] = useState('');
   const [resetMsg, setResetMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [resetBusy, setResetBusy] = useState(false);
+  const [verifyBusy, setVerifyBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
   const [costsMap, setCostsMap] = useState<Record<string, ProductCostRecord>>({});
@@ -181,20 +226,43 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
   const loadedTabsRef = useRef<Set<string>>(new Set());
   const isAuthorized = role === 'root_owner' || role === 'main_admin';
   const actorRole: 'root_owner' | 'main_admin' = role === 'root_owner' ? 'root_owner' : 'main_admin';
+  const canUsePosScanner =
+    role === 'root_owner' || permissions.canManageInventory || permissions.canManageOrders;
+  const visibleNavGroups = useMemo(
+    () =>
+      NAV_GROUPS.map((g) => ({
+        ...g,
+        items: g.items.filter((i) => canAccessAdminSection(i.id, role, permissions)),
+      })).filter((g) => g.items.length > 0),
+    [role, permissions]
+  );
 
-  // Fetch only the collections required for a specific admin section (minimal Firestore reads)
+  useEffect(() => {
+    if (!isAuthorized) return;
+    if (!canAccessAdminSection(section, role, permissions)) {
+      const firstAllowed = visibleNavGroups[0]?.items[0]?.id || 'overview';
+      setSection(firstAllowed);
+    }
+  }, [isAuthorized, section, role, permissions, visibleNavGroups]);
+
+  // Fetch only the collections required for a specific authorized admin section (minimal Firestore reads)
   const loadSectionData = useCallback(
     async (target: AdminSection, force = false) => {
       if (!isAuthorized) return;
+      if (!canAccessAdminSection(target, role, permissions)) return;
       if (!force && loadedTabsRef.current.has(target)) return;
 
       try {
         if (target === 'overview') {
-          const txSnap = await getDocs(query(collection(db, 'financialTransactions'), limit(120)));
-          setTransactions(txSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FinancialTxRecord, 'id'>) })));
+          if (role === 'root_owner' || permissions.canManageAccounting) {
+            const txSnap = await getDocs(query(collection(db, 'financialTransactions'), limit(120)));
+            setTransactions(txSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FinancialTxRecord, 'id'>) })));
+          } else {
+            setTransactions([]);
+          }
         }
 
-        if (target === 'catalog' || target === 'orders' || scannerOpen) {
+        if (target === 'catalog' || target === 'orders' || (scannerOpen && canUsePosScanner)) {
           const tasks: Promise<void>[] = [];
           if (force || !loadedTabsRef.current.has('costs')) {
             tasks.push(
@@ -315,7 +383,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
         setNotice(err instanceof Error ? err.message : 'تعذر تحميل بعض بيانات القسم.');
       }
     },
-    [isAuthorized, role, permissions.canManageBranchPricing, scannerOpen, branches]
+    [isAuthorized, role, permissions, canUsePosScanner, scannerOpen, branches]
   );
 
   useEffect(() => {
@@ -356,48 +424,85 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
     };
   }, [isAuthorized, section, branches]);
 
-  // Real-time listeners for core live tables ONLY (tight limits = minimal Spark reads)
+  // Real-time listeners strictly gated by each admin's actual permissions (least-privilege + minimal reads)
   useEffect(() => {
     if (!isAuthorized) return;
-    const unsubOrders = onSnapshot(
-      query(collection(db, 'orders'), limit(60)),
-      (snap) => {
-        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<OrderRecord, 'id'>) }));
-        list.sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0));
-        setOrders(list);
-      },
-      () => {}
-    );
-    const unsubInv = onSnapshot(
-      query(collection(db, 'inventory'), limit(120)),
-      (snap) => {
-        setInventory(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InventoryRecord, 'id'>) })));
-      },
-      () => {}
-    );
-    const unsubInvoices = onSnapshot(
-      query(collection(db, 'invoices'), limit(80)),
-      (snap) => {
-        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InvoiceRecord, 'id'>) }));
-        list.sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0));
-        setInvoices(list);
-      },
-      () => {}
-    );
-    const unsubBranches = onSnapshot(
-      query(collection(db, 'branches'), limit(50)),
-      (snap) => {
-        setBranches(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BranchRecord, 'id'>) })));
-      },
-      () => {}
-    );
+    const unsubs: (() => void)[] = [];
+    if (role === 'root_owner' || permissions.canManageOrders) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'orders'), limit(60)),
+          (snap) => {
+            const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<OrderRecord, 'id'>) }));
+            list.sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0));
+            setOrders(list);
+          },
+          () => {}
+        )
+      );
+    } else {
+      setOrders([]);
+    }
+    if (role === 'root_owner' || permissions.canManageInventory || permissions.canManageCatalog) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'inventory'), limit(120)),
+          (snap) => {
+            setInventory(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InventoryRecord, 'id'>) })));
+          },
+          () => {}
+        )
+      );
+    } else {
+      setInventory([]);
+    }
+    if (role === 'root_owner' || permissions.canManageAccounting) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'invoices'), limit(80)),
+          (snap) => {
+            const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InvoiceRecord, 'id'>) }));
+            list.sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0));
+            setInvoices(list);
+          },
+          () => {}
+        )
+      );
+    } else {
+      setInvoices([]);
+    }
+    if (
+      role === 'root_owner' ||
+      permissions.canManageBranches ||
+      permissions.canManageBranchPricing ||
+      permissions.canTogglePrices
+    ) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'branches'), limit(50)),
+          (snap) => {
+            setBranches(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BranchRecord, 'id'>) })));
+          },
+          () => {}
+        )
+      );
+    } else {
+      setBranches([]);
+    }
     return () => {
-      unsubOrders();
-      unsubInv();
-      unsubInvoices();
-      unsubBranches();
+      for (const unsub of unsubs) unsub();
     };
-  }, [isAuthorized]);
+  }, [
+    isAuthorized,
+    role,
+    permissions.canManageOrders,
+    permissions.canManageInventory,
+    permissions.canManageCatalog,
+    permissions.canManageAccounting,
+    permissions.canManageBranches,
+    permissions.canManageBranchPricing,
+    permissions.canTogglePrices,
+  ]);
 
   const handleRefreshAll = async () => {
     setRefreshing(true);
@@ -475,9 +580,47 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
 
           {user && !isAuthorized ? (
             <div className="space-y-4">
-              <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-relaxed text-amber-900">
-                الحساب الحالي ({user.email}) غير مصرح له بالدخول إلى لوحة الإدارة.
-              </div>
+              {!user.emailVerified ? (
+                <>
+                  <div className="rounded-lg border border-sky-200 bg-sky-50 p-3 text-xs leading-relaxed text-sky-900">
+                    تم تسجيل دخولك ({user.email})، لكن يجب تأكيد البريد الإلكتروني أولاً لتفعيل صلاحياتك الأمنية. افتح رسالة التأكيد في بريدك (أو مجلد Spam) واضغط الرابط ثم أعد تسجيل الدخول.
+                  </div>
+                  {resetMsg && (
+                    <div
+                      className={`rounded-lg border p-2.5 text-xs ${
+                        resetMsg.type === 'ok'
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                          : 'border-rose-200 bg-rose-50 text-rose-900'
+                      }`}
+                    >
+                      {resetMsg.text}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    disabled={verifyBusy}
+                    onClick={async () => {
+                      setVerifyBusy(true);
+                      setResetMsg(null);
+                      try {
+                        await sendEmailVerification(user);
+                        setResetMsg({ type: 'ok', text: 'تم إرسال رابط تأكيد البريد الإلكتروني بنجاح.' });
+                      } catch {
+                        setResetMsg({ type: 'err', text: 'تعذر إرسال رابط التأكيد الآن. انتظر لحظة وحاول مجدداً.' });
+                      } finally {
+                        setVerifyBusy(false);
+                      }
+                    }}
+                    className="h-10 w-full rounded-lg border border-[#E4E4E7] bg-white text-xs font-medium text-[#09090B] transition hover:bg-[#F4F4F5] disabled:opacity-50"
+                  >
+                    {verifyBusy ? 'جارٍ الإرسال...' : 'إعادة إرسال رابط تأكيد البريد'}
+                  </button>
+                </>
+              ) : (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-relaxed text-amber-900">
+                  الحساب الحالي ({user.email}) غير مصرح له بالدخول إلى لوحة الإدارة.
+                </div>
+              )}
               <button
                 type="button"
                 onClick={() => logout()}
@@ -632,9 +775,9 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
         </button>
       </div>
 
-      {/* Grouped Navigation (Studio Admin sidebar pattern) */}
+      {/* Grouped Navigation (Studio Admin sidebar pattern — strictly filtered by permissions) */}
       <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
-        {NAV_GROUPS.map((group) => (
+        {visibleNavGroups.map((group) => (
           <div key={group.title}>
             <p className="mb-1.5 px-2.5 text-[11px] font-medium text-[#71717A]">{group.title}</p>
             <div className="space-y-0.5">
@@ -759,15 +902,17 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
             <span className="hidden rounded-md border border-[#E4E4E7] bg-[#FAFAFA] px-2.5 py-1 text-[11px] font-medium text-[#52525B] md:inline-flex">
               الأسعار: {settings.showMainStorePrices ? 'ظاهرة' : 'واتساب'}
             </span>
-            <button
-              type="button"
-              onClick={() => setScannerOpen(true)}
-              className="flex h-9 items-center gap-1.5 rounded-lg bg-[#18181B] px-3 text-xs font-medium text-white shadow-xs transition hover:bg-[#27272A]"
-            >
-              <ScanLine className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">مسح باركود / نقطة بيع</span>
-              <span className="sm:hidden">مسح</span>
-            </button>
+            {canUsePosScanner && (
+              <button
+                type="button"
+                onClick={() => setScannerOpen(true)}
+                className="flex h-9 items-center gap-1.5 rounded-lg bg-[#18181B] px-3 text-xs font-medium text-white shadow-xs transition hover:bg-[#27272A]"
+              >
+                <ScanLine className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">مسح باركود / نقطة بيع</span>
+                <span className="sm:hidden">مسح</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void handleRefreshAll()}
@@ -943,22 +1088,24 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
               </div>
 
               {/* Quick Barcode POS Callout */}
-              <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#18181B] bg-[#18181B] p-5 text-white">
-                <div>
-                  <p className="text-sm font-semibold">نقطة بيع سريعة وماسح الباركود بالكاميرا</p>
-                  <p className="mt-0.5 text-xs text-[#A1A1AA]">
-                    امسح أي منتج لإظهار سعر المتر والكارتون والقطعة فوراً، وحساب الكارتون والقطع المتبقية مع خيار الدفع الكامل أو الجزئي أو الأقساط.
-                  </p>
+              {canUsePosScanner && (
+                <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#18181B] bg-[#18181B] p-5 text-white">
+                  <div>
+                    <p className="text-sm font-semibold">نقطة بيع سريعة وماسح الباركود بالكاميرا</p>
+                    <p className="mt-0.5 text-xs text-[#A1A1AA]">
+                      امسح أي منتج لإظهار سعر المتر والكارتون والقطعة فوراً، وحساب الكارتون والقطع المتبقية مع خيار الدفع الكامل أو الجزئي أو الأقساط.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setScannerOpen(true)}
+                    className="flex h-10 items-center gap-2 rounded-lg bg-white px-5 text-xs font-semibold text-[#09090B] transition hover:bg-[#F4F4F5]"
+                  >
+                    <ScanLine className="h-4 w-4" />
+                    فتح نقطة البيع والمسح الآن
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setScannerOpen(true)}
-                  className="flex h-10 items-center gap-2 rounded-lg bg-white px-5 text-xs font-semibold text-[#09090B] transition hover:bg-[#F4F4F5]"
-                >
-                  <ScanLine className="h-4 w-4" />
-                  فتح نقطة البيع والمسح الآن
-                </button>
-              </div>
+              )}
 
               {/* Recent Orders Data Table (Studio Admin aesthetic) */}
               <div className="overflow-hidden rounded-xl border border-[#E4E4E7] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
@@ -1055,7 +1202,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
             </div>
           )}
 
-          {section === 'catalog' && (
+          {section === 'catalog' && canAccessAdminSection('catalog', role, permissions) && (
             <AdminCatalogTab
               categories={categories}
               products={products}
@@ -1069,7 +1216,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
             />
           )}
 
-          {section === 'orders' && (
+          {section === 'orders' && canAccessAdminSection('orders', role, permissions) && (
             <AdminOrdersTab
               orders={orders}
               products={products}
@@ -1081,7 +1228,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
             />
           )}
 
-          {section === 'inventory' && (
+          {section === 'inventory' && canAccessAdminSection('inventory', role, permissions) && (
             <AdminInventoryTab
               products={products}
               warehouses={warehouses}
@@ -1097,7 +1244,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
             />
           )}
 
-          {section === 'accounting' && (
+          {section === 'accounting' && canAccessAdminSection('accounting', role, permissions) && (
             <AdminAccountingTab
               settings={settings}
               products={products}
@@ -1118,28 +1265,29 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
             section === 'customers' ||
             section === 'ads' ||
             section === 'audit' ||
-            section === 'settings') && (
-            <AdminOperationsTab
-              activeSection={section}
-              settings={settings}
-              branches={branches}
-              products={products}
-              branchPricingMap={branchPricingMap}
-              orders={orders}
-              branchVisits={branchVisits}
-              customers={customers}
-              discounts={discounts}
-              ads={allAds}
-              auditLogs={auditLogs}
-              actorRole={actorRole}
-              actorUid={user.uid}
-              canManageBranches={permissions.canManageBranches}
-              canManageBranchPricing={role === 'root_owner' || permissions.canManageBranchPricing}
-              canTogglePrices={permissions.canTogglePrices}
-              onRefresh={handleRefreshAll}
-              onNotify={setNotice}
-            />
-          )}
+            section === 'settings') &&
+            canAccessAdminSection(section, role, permissions) && (
+              <AdminOperationsTab
+                activeSection={section}
+                settings={settings}
+                branches={branches}
+                products={products}
+                branchPricingMap={branchPricingMap}
+                orders={orders}
+                branchVisits={branchVisits}
+                customers={customers}
+                discounts={discounts}
+                ads={allAds}
+                auditLogs={auditLogs}
+                actorRole={actorRole}
+                actorUid={user.uid}
+                canManageBranches={permissions.canManageBranches}
+                canManageBranchPricing={role === 'root_owner' || permissions.canManageBranchPricing}
+                canTogglePrices={permissions.canTogglePrices}
+                onRefresh={handleRefreshAll}
+                onNotify={setNotice}
+              />
+            )}
         </main>
       </div>
 
