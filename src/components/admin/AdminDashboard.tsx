@@ -493,8 +493,16 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                 setLoginErr('');
                 try {
                   await signInWithEmail(email, password);
-                } catch {
-                  setLoginErr('بيانات الدخول غير صحيحة.');
+                } catch (err: unknown) {
+                  const code =
+                    typeof err === 'object' && err !== null && 'code' in err
+                      ? String((err as { code?: unknown }).code)
+                      : '';
+                  if (code === 'auth/operation-not-allowed' || code.includes('PASSWORD_LOGIN_DISABLED')) {
+                    setLoginErr('تسجيل الدخول بالبريد وكلمة المرور غير مفعّل بعد في Firebase Authentication.');
+                  } else {
+                    setLoginErr('بيانات الدخول غير صحيحة.');
+                  }
                 }
               }}
               className="space-y-4"

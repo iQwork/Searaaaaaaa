@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   collection,
   deleteDoc,
   doc,
   getCountFromServer,
+  getDoc,
   getDocs,
   limit,
   query,
@@ -12,7 +13,6 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { EmailAuthProvider, reauthenticateWithCredential } from 'firebase/auth';
 import { Copy, Lock, LogOut, QrCode, ShieldCheck, Trash2, UserPlus, Check, RefreshCw } from 'lucide-react';
 import { auth, db, ROOT_OWNER_EMAIL, writeAuditLog } from '../../firebase';
 import { useAuth } from '../../contexts/AuthContext';
@@ -66,20 +66,12 @@ const DEFAULT_ADMIN_PERMS: AdminPermissions = {
 };
 
 export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => void }) {
-  const { user, role, vaultToken, setVaultToken, signInWithEmail, sendPasswordReset, logout } = useAuth();
+  const { user, role, signInWithGoogle, logout } = useAuth();
   const { products, settings, refreshCatalog } = useStore();
 
-  const [vaultStatus, setVaultStatus] = useState<{
-    envConfigured: boolean;
-    bootstrapRequired: boolean;
-  } | null>(null);
-  const [accessCode, setAccessCode] = useState('');
-  const [confirmCode, setConfirmCode] = useState('');
-  const [gateError, setGateError] = useState('');
-  const [gateLoading, setGateLoading] = useState(false);
-  const [loginEmail, setLoginEmail] = useState('');
-  const [loginPassword, setLoginPassword] = useState('');
+  const [googleBusy, setGoogleBusy] = useState(false);
   const [loginErr, setLoginErr] = useState('');
+  const ownerDocSyncedRef = useRef<string | null>(null);
 
   const [tab, setTab] = useState<'admins' | 'branches' | 'pricing' | 'settings' | 'setup'>('admins');
   const [sDraft, setSDraft] = useState<SystemSettingsRecord>(settings);
@@ -114,22 +106,6 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
   const [editBranchAllowPriceToggle, setEditBranchAllowPriceToggle] = useState(false);
   const [notice, setNotice] = useState('');
 
-  // Passcode rotation state
-  const [curPasscode, setCurPasscode] = useState('');
-  const [newPasscode, setNewPasscode] = useState('');
-  const [confirmNewPasscode, setConfirmNewPasscode] = useState('');
-  const [changingCode, setChangingCode] = useState(false);
-  const [codeFeedback, setCodeFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
-  const [showGateRotate, setShowGateRotate] = useState(false);
-  const [showGateRecovery, setShowGateRecovery] = useState(false);
-  const [recoveryAccountPass, setRecoveryAccountPass] = useState('');
-  const [recoveryNewCode, setRecoveryNewCode] = useState('');
-  const [recoveryConfirmCode, setRecoveryConfirmCode] = useState('');
-  const [recoveryBusy, setRecoveryBusy] = useState(false);
-  const [recoveryFeedback, setRecoveryFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
-  const [resetBusy, setResetBusy] = useState(false);
-  const [resetFeedback, setResetFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
-
   // New Admin invite form (zero UID needed!)
   const [adminEmail, setAdminEmail] = useState('');
   const [adminName, setAdminName] = useState('');
@@ -152,28 +128,31 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
   const [pricingBranchId, setPricingBranchId] = useState('');
 
   useEffect(() => {
-    let cancelled = false;
+    if (!user || role !== 'root_owner' || !user.emailVerified) return;
+    if (ownerDocSyncedRef.current === user.uid) return;
+    ownerDocSyncedRef.current = user.uid;
     (async () => {
       try {
-        const headers: Record<string, string> = {};
-        if (user && role === 'root_owner') {
-          const idToken = await user.getIdToken();
-          headers.Authorization = `Bearer ${idToken}`;
+        const ownerRef = doc(db, 'systemOwners', user.uid);
+        const snap = await getDoc(ownerRef);
+        if (!snap.exists()) {
+          await setDoc(ownerRef, {
+            uid: user.uid,
+            email: (user.email || ROOT_OWNER_EMAIL).toLowerCase(),
+            displayName: user.displayName || 'Root Owner',
+            isActive: true,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
         }
-        const r = await fetch('/api/owner/status', { headers });
-        const data = await r.json();
-        if (!cancelled) setVaultStatus(data);
       } catch {
-        if (!cancelled) setVaultStatus({ envConfigured: false, bootstrapRequired: false });
+        // Verified root owner email already grants full Firestore access
       }
     })();
-    return () => {
-      cancelled = true;
-    };
   }, [user, role]);
 
   const loadVaultData = useCallback(async () => {
-    if (role !== 'root_owner' || !vaultToken) return;
+    if (!user || role !== 'root_owner') return;
     try {
       const [aSnap, bSnap, buSnap, invSnap, bpSnap, oSnap] = await Promise.all([
         getDocs(query(collection(db, 'administrators'), limit(50))),
@@ -218,62 +197,33 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'تعذر جلب بيانات الخزنة.');
     }
-  }, [role, vaultToken, pricingBranchId, buBranchId]);
+  }, [user, role, pricingBranchId, buBranchId]);
 
   useEffect(() => {
     void loadVaultData();
   }, [loadVaultData]);
 
-  const handleVerifyOrBootstrap = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setGateError('');
-    if (!user) {
-      setGateError('يجب تسجيل الدخول بحساب المبرمج الموثّق أولاً.');
-      return;
-    }
-    if (vaultStatus?.bootstrapRequired && accessCode !== confirmCode) {
-      setGateError('رمزا الدخول غير متطابقين.');
-      return;
-    }
-    setGateLoading(true);
+  const handleGoogleSignIn = async () => {
+    setLoginErr('');
+    setGoogleBusy(true);
     try {
-      const idToken = await user.getIdToken(true);
-      const endpoint = vaultStatus?.bootstrapRequired ? '/api/owner/bootstrap' : '/api/owner/verify';
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({ accessCode }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.vaultToken) {
-        setGateError(data.error || 'فشل التحقق من رمز الدخول.');
-        return;
+      await signInWithGoogle();
+    } catch (err: unknown) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setLoginErr('تم إغلاق نافذة تسجيل الدخول قبل الإكمال.');
+      } else if (code === 'auth/popup-blocked') {
+        setLoginErr('المتصفح منع نافذة Google المنبثقة. اسمح بالنوافذ المنبثقة لهذا الموقع وحاول مجدداً.');
+      } else if (code === 'auth/unauthorized-domain') {
+        setLoginErr('هذا النطاق غير مضاف ضمن Authorized domains في إعدادات Firebase Authentication.');
+      } else {
+        setLoginErr('تعذر تسجيل الدخول عبر Google. حاول مرة أخرى.');
       }
-      setVaultToken(data.vaultToken);
-      setAccessCode('');
-      setConfirmCode('');
-      setVaultStatus((s) => (s ? { ...s, bootstrapRequired: false } : s));
-
-      // Ensure systemOwners record exists
-      await setDoc(
-        doc(db, 'systemOwners', user.uid),
-        {
-          uid: user.uid,
-          email: user.email || ROOT_OWNER_EMAIL,
-          displayName: user.displayName || 'Root Owner',
-          isActive: true,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      ).catch(() => {});
-    } catch {
-      setGateError('تعذر الاتصال بخادم التحقق.');
     } finally {
-      setGateLoading(false);
+      setGoogleBusy(false);
     }
   };
 
@@ -499,144 +449,6 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
     }
   };
 
-  const handleRotatePasscode = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!user) return;
-    setCodeFeedback(null);
-    if (newPasscode.trim().length < 6) {
-      setCodeFeedback({ type: 'err', text: 'يجب أن لا يقل الرمز الجديد عن 6 أحرف.' });
-      return;
-    }
-    if (newPasscode !== confirmNewPasscode) {
-      const msg = 'الرمز الجديد وتأكيده غير متطابقين.';
-      setCodeFeedback({ type: 'err', text: msg });
-      setNotice(msg);
-      return;
-    }
-    setChangingCode(true);
-    try {
-      const idToken = await user.getIdToken(true);
-      const res = await fetch('/api/owner/change-code', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({ currentCode: curPasscode, newCode: newPasscode }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        const msg = data.error || 'تعذر تغيير رمز الدخول.';
-        setCodeFeedback({ type: 'err', text: msg });
-        setNotice(msg);
-        return;
-      }
-      setCurPasscode('');
-      setNewPasscode('');
-      setConfirmNewPasscode('');
-      const okMsg = 'تم تحديث وحفظ رمز الدخول الدائم بنجاح.';
-      setCodeFeedback({ type: 'ok', text: okMsg });
-      setNotice(okMsg);
-      setShowGateRotate(false);
-    } catch {
-      const msg = 'تعذر الاتصال بالخادم لتحديث الرمز.';
-      setCodeFeedback({ type: 'err', text: msg });
-      setNotice(msg);
-    } finally {
-      setChangingCode(false);
-    }
-  };
-
-  const handleSendOwnerPasswordReset = async (targetEmail?: string) => {
-    const email = (targetEmail || user?.email || loginEmail || ROOT_OWNER_EMAIL).trim();
-    if (!email) {
-      setResetFeedback({ type: 'err', text: 'أدخل البريد الإلكتروني أولاً لإرسال رابط إعادة التعيين.' });
-      return;
-    }
-    setResetBusy(true);
-    setResetFeedback(null);
-    try {
-      await sendPasswordReset(email);
-      setResetFeedback({
-        type: 'ok',
-        text: `تم إرسال رابط تغيير كلمة المرور إلى البريد: ${email}. تفقد صندوق الوارد والرسائل غير المرغوب فيها.`,
-      });
-    } catch {
-      setResetFeedback({
-        type: 'err',
-        text: 'تعذر إرسال رابط إعادة التعيين الآن. تأكد من صحة البريد الإلكتروني وحاول مجدداً.',
-      });
-    } finally {
-      setResetBusy(false);
-    }
-  };
-
-  const handleResetForgottenPasscode = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!user || !user.email) return;
-    setRecoveryFeedback(null);
-    if (recoveryNewCode.trim().length < 6) {
-      setRecoveryFeedback({ type: 'err', text: 'يجب أن لا يقل الرمز الجديد عن 6 أحرف.' });
-      return;
-    }
-    if (recoveryNewCode !== recoveryConfirmCode) {
-      setRecoveryFeedback({ type: 'err', text: 'الرمز الجديد وتأكيده غير متطابقين.' });
-      return;
-    }
-    setRecoveryBusy(true);
-    try {
-      const cred = EmailAuthProvider.credential(user.email, recoveryAccountPass);
-      await reauthenticateWithCredential(user, cred);
-      const idToken = await user.getIdToken(true);
-      const res = await fetch('/api/owner/reset-code', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({ newCode: recoveryNewCode }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.vaultToken) {
-        setRecoveryFeedback({ type: 'err', text: data.error || 'تعذر إعادة تعيين رمز الدخول الخاص.' });
-        return;
-      }
-      setRecoveryAccountPass('');
-      setRecoveryNewCode('');
-      setRecoveryConfirmCode('');
-      setShowGateRecovery(false);
-      setVaultToken(data.vaultToken);
-      setVaultStatus((s) => (s ? { ...s, bootstrapRequired: false } : s));
-      await setDoc(
-        doc(db, 'systemOwners', user.uid),
-        {
-          uid: user.uid,
-          email: user.email || ROOT_OWNER_EMAIL,
-          displayName: user.displayName || 'Root Owner',
-          isActive: true,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-      await writeAuditLog({
-        actorRole: 'root_owner',
-        action: 'reset_vault_passcode',
-        targetCollection: 'rootVaultConfig',
-        targetId: 'primary',
-        summary: 'إعادة تعيين رمز الدخول الخاص لبوابة المبرمج بعد إعادة التحقق من كلمة مرور الحساب',
-      });
-      setNotice('تم إعادة تعيين رمز الدخول الخاص بنجاح وفتح بوابة المبرمج.');
-    } catch {
-      setRecoveryFeedback({
-        type: 'err',
-        text: 'كلمة مرور الحساب غير صحيحة أو تعذر التحقق منها. استخدم زر إعادة تعيين كلمة مرور الحساب أولاً.',
-      });
-    } finally {
-      setRecoveryBusy(false);
-    }
-  };
-
   const copyPortalLink = async (path: string, label: string) => {
     const full = buildAppUrl(path);
     try {
@@ -755,8 +567,8 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
     }
   };
 
-  // Gate View (Not Signed In / Not Root Owner / No Vault Session)
-  if (!user || role !== 'root_owner' || !vaultToken) {
+  // Gate View (Google Auth Only — Restricted to Verified Root Owner)
+  if (!user || role !== 'root_owner') {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#141311] px-4 text-[#F7F6F3]">
         <div className="w-full max-w-md border border-[#2E2C28] bg-[#1C1A17] p-8">
@@ -764,71 +576,50 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
             <Lock className="h-6 w-6 text-[#D8CBB8]" strokeWidth={1.5} />
             <div>
               <h1 className="font-display text-2xl font-bold">بوابة المبرمج الأعلى</h1>
-              <p className="text-xs text-[#A39E93]">دخول مزدوج التحقق ومقيّد من الخادم</p>
+              <p className="text-xs text-[#A39E93]">الدخول عبر مصادقة Google لحساب المالك فقط</p>
             </div>
           </div>
 
           {!user ? (
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                setLoginErr('');
-                try {
-                  await signInWithEmail(loginEmail, loginPassword);
-                } catch {
-                  setLoginErr('بيانات الدخول غير صحيحة.');
-                }
-              }}
-              className="mt-7 space-y-3"
-            >
-              <input
-                type="email"
-                required
-                placeholder="البريد الإلكتروني"
-                value={loginEmail}
-                onChange={(e) => setLoginEmail(e.target.value)}
-                dir="ltr"
-                className="w-full border border-[#3E3B35] bg-[#141311] px-3 py-2.5 text-sm text-white focus:border-[#D8CBB8] focus:outline-none"
-              />
-              <input
-                type="password"
-                required
-                placeholder="كلمة المرور"
-                value={loginPassword}
-                onChange={(e) => setLoginPassword(e.target.value)}
-                dir="ltr"
-                className="w-full border border-[#3E3B35] bg-[#141311] px-3 py-2.5 text-sm text-white focus:border-[#D8CBB8] focus:outline-none"
-              />
-              {loginErr && <p className="text-xs text-red-300">{loginErr}</p>}
-              {resetFeedback && (
-                <p
-                  className={`border p-2.5 text-xs ${
-                    resetFeedback.type === 'ok'
-                      ? 'border-emerald-800/60 bg-emerald-950/30 text-emerald-200'
-                      : 'border-red-900/50 bg-red-950/40 text-red-200'
-                  }`}
-                >
-                  {resetFeedback.text}
+            <div className="mt-7 space-y-4">
+              {loginErr && (
+                <p className="border border-red-900/50 bg-red-950/40 p-3 text-xs leading-relaxed text-red-200">
+                  {loginErr}
                 </p>
               )}
               <button
-                type="submit"
-                className="w-full bg-[#F7F6F3] py-3 text-sm font-medium text-[#171717] transition hover:bg-white"
-              >
-                دخول
-              </button>
-              <button
                 type="button"
-                disabled={resetBusy}
-                onClick={() => void handleSendOwnerPasswordReset(loginEmail)}
-                className="block w-full pt-1 text-center text-[11px] text-[#A39E93] underline-offset-4 hover:text-white hover:underline disabled:opacity-50"
+                disabled={googleBusy}
+                onClick={() => void handleGoogleSignIn()}
+                className="flex w-full items-center justify-center gap-3 bg-[#F7F6F3] py-3.5 text-sm font-semibold text-[#171717] transition hover:bg-white disabled:opacity-50"
               >
-                {resetBusy ? 'جارٍ إرسال الرابط...' : 'نسيت كلمة مرور الحساب؟ إرسال رابط إعادة التعيين'}
+                <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    fill="#4285F4"
+                    d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"
+                  />
+                  <path
+                    fill="#EA4335"
+                    d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+                  />
+                </svg>
+                {googleBusy ? 'جارٍ المصادقة عبر Google...' : 'المتابعة باستخدام حساب Google'}
               </button>
-            </form>
-          ) : role !== 'root_owner' ? (
+              <p className="text-center text-[11px] leading-relaxed text-[#8E8A82]">
+                مقيّد تلقائياً بحساب المبرمج الموثّق فقط.
+              </p>
+            </div>
+          ) : (
             <div className="mt-8 space-y-4">
-              <p className="border border-red-900/50 bg-red-950/40 p-3 text-xs text-red-200">
+              <p className="border border-red-900/50 bg-red-950/40 p-3 text-xs leading-relaxed text-red-200">
                 الحساب الحالي ({user.email}) لا يملك صلاحية الوصول إلى هذه البوابة.
               </p>
               <div className="flex gap-2">
@@ -837,7 +628,7 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
                   onClick={() => logout()}
                   className="flex-1 border border-[#3E3B35] py-2.5 text-xs hover:bg-[#2A2824]"
                 >
-                  تسجيل الخروج
+                  تبديل حساب Google
                 </button>
                 <button
                   type="button"
@@ -848,215 +639,6 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
                 </button>
               </div>
             </div>
-          ) : showGateRotate && !vaultStatus?.bootstrapRequired && !vaultStatus?.envConfigured ? (
-            <form onSubmit={handleRotatePasscode} className="mt-7 space-y-3">
-              <div className="flex items-center justify-between">
-                <p className="text-xs font-semibold text-[#F7F6F3]">تعديل رمز الدخول الخاص</p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowGateRotate(false);
-                    setCodeFeedback(null);
-                  }}
-                  className="text-[11px] text-[#A39E93] hover:text-white"
-                >
-                  رجوع للدخول
-                </button>
-              </div>
-              <input
-                type="password"
-                required
-                autoComplete="current-password"
-                placeholder="رمز الدخول الحالي"
-                value={curPasscode}
-                onChange={(e) => setCurPasscode(e.target.value)}
-                className="w-full border border-[#3E3B35] bg-[#141311] px-3 py-2.5 text-sm text-white focus:border-[#D8CBB8] focus:outline-none"
-              />
-              <input
-                type="password"
-                required
-                minLength={6}
-                autoComplete="new-password"
-                placeholder="رمز الدخول الجديد (6 أحرف فأكثر)"
-                value={newPasscode}
-                onChange={(e) => setNewPasscode(e.target.value)}
-                className="w-full border border-[#3E3B35] bg-[#141311] px-3 py-2.5 text-sm text-white focus:border-[#D8CBB8] focus:outline-none"
-              />
-              <input
-                type="password"
-                required
-                minLength={6}
-                autoComplete="new-password"
-                placeholder="تأكيد الرمز الجديد"
-                value={confirmNewPasscode}
-                onChange={(e) => setConfirmNewPasscode(e.target.value)}
-                className="w-full border border-[#3E3B35] bg-[#141311] px-3 py-2.5 text-sm text-white focus:border-[#D8CBB8] focus:outline-none"
-              />
-              {codeFeedback && (
-                <p
-                  className={`border p-2.5 text-xs ${
-                    codeFeedback.type === 'ok'
-                      ? 'border-emerald-800/60 bg-emerald-950/30 text-emerald-200'
-                      : 'border-red-900/50 bg-red-950/40 text-red-200'
-                  }`}
-                >
-                  {codeFeedback.text}
-                </p>
-              )}
-              <button
-                type="submit"
-                disabled={changingCode}
-                className="w-full bg-[#F7F6F3] py-3 text-sm font-medium text-[#171717] transition hover:bg-white disabled:opacity-50"
-              >
-                {changingCode ? 'جارٍ التحديث...' : 'حفظ الرمز الجديد'}
-              </button>
-            </form>
-          ) : (
-            <form onSubmit={handleVerifyOrBootstrap} className="mt-7 space-y-4">
-              <p className="text-xs text-[#C4BFB5]">
-                تم التحقق من الهوية: <span className="font-mono text-white" dir="ltr">{user.email}</span>
-              </p>
-              {vaultStatus?.bootstrapRequired ? (
-                <p className="border border-emerald-800/60 bg-emerald-950/30 p-3 text-xs leading-relaxed text-emerald-100">
-                  الإعداد الأولي لمرة واحدة: عيّن رمز دخولك الخاص الآن وسيُحفظ مشفّراً بشكل دائم في قاعدة البيانات دون الحاجة لأي متغيرات بيئة.
-                </p>
-              ) : null}
-
-              <div>
-                <label className="mb-1.5 block text-xs text-[#C4BFB5]">
-                  {vaultStatus?.bootstrapRequired ? 'إنشاء رمز الدخول الخاص (6 أحرف فأكثر)' : 'رمز الدخول الخاص الإضافي'}
-                </label>
-                <input
-                  type="password"
-                  required
-                  autoComplete={vaultStatus?.bootstrapRequired ? 'new-password' : 'current-password'}
-                  value={accessCode}
-                  onChange={(e) => setAccessCode(e.target.value)}
-                  className="w-full border border-[#3E3B35] bg-[#141311] px-3 py-2.5 text-sm text-white focus:border-[#D8CBB8] focus:outline-none"
-                />
-              </div>
-
-              {vaultStatus?.bootstrapRequired && (
-                <div>
-                  <label className="mb-1.5 block text-xs text-[#C4BFB5]">تأكيد رمز الدخول</label>
-                  <input
-                    type="password"
-                    required
-                    autoComplete="new-password"
-                    value={confirmCode}
-                    onChange={(e) => setConfirmCode(e.target.value)}
-                    className="w-full border border-[#3E3B35] bg-[#141311] px-3 py-2.5 text-sm text-white focus:border-[#D8CBB8] focus:outline-none"
-                  />
-                </div>
-              )}
-
-              {gateError && <p className="text-xs text-red-300">{gateError}</p>}
-              {codeFeedback?.type === 'ok' && (
-                <p className="border border-emerald-800/60 bg-emerald-950/30 p-2.5 text-xs text-emerald-200">
-                  {codeFeedback.text}
-                </p>
-              )}
-
-              <button
-                type="submit"
-                disabled={gateLoading}
-                className="w-full bg-[#F7F6F3] py-3 text-sm font-medium text-[#171717] transition hover:bg-white disabled:opacity-50"
-              >
-                {gateLoading
-                  ? 'جارٍ التحقق...'
-                  : vaultStatus?.bootstrapRequired
-                  ? 'تعيين الرمز والدخول'
-                  : 'فتح بوابة المبرمج'}
-              </button>
-
-              {!vaultStatus?.bootstrapRequired && (
-                <div className="space-y-2 border-t border-[#2E2C28] pt-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                    {!vaultStatus?.envConfigured && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowGateRotate(true);
-                          setCodeFeedback(null);
-                        }}
-                        className="text-[#D8CBB8] underline-offset-4 hover:text-white hover:underline"
-                      >
-                        تعديل رمز الدخول الخاص
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setShowGateRecovery((v) => !v)}
-                      className="text-[#A39E93] underline-offset-4 hover:text-white hover:underline"
-                    >
-                      هل نسيت رمز الدخول الخاص؟
-                    </button>
-                  </div>
-                  {showGateRecovery && (
-                    <div className="space-y-2.5 border border-[#3E3B35] bg-[#141311] p-3 text-[11px] leading-relaxed text-[#C4BFB5]">
-                      {vaultStatus?.envConfigured ? (
-                        <p>
-                          الرمز الحالي مُدار عبر متغير البيئة <span className="font-mono text-white" dir="ltr">ROOT_OWNER_ACCESS_CODE</span> في إعدادات Secrets بالمنصة. عدّله هناك ثم أعد تشغيل الخادم.
-                        </p>
-                      ) : (
-                        <>
-                          <p className="font-medium text-[#F7F6F3]">
-                            أعد تعيين رمز الدخول الخاص مباشرة بتأكيد كلمة مرور حسابك:
-                          </p>
-                          <div className="space-y-2">
-                            <input
-                              type="password"
-                              autoComplete="current-password"
-                              placeholder="كلمة مرور حسابك (البريد)"
-                              value={recoveryAccountPass}
-                              onChange={(e) => setRecoveryAccountPass(e.target.value)}
-                              className="w-full border border-[#3E3B35] bg-[#1C1A17] px-2.5 py-2 text-xs text-white focus:border-[#D8CBB8] focus:outline-none"
-                            />
-                            <input
-                              type="password"
-                              minLength={6}
-                              autoComplete="new-password"
-                              placeholder="رمز الدخول الخاص الجديد (6 أحرف فأكثر)"
-                              value={recoveryNewCode}
-                              onChange={(e) => setRecoveryNewCode(e.target.value)}
-                              className="w-full border border-[#3E3B35] bg-[#1C1A17] px-2.5 py-2 text-xs text-white focus:border-[#D8CBB8] focus:outline-none"
-                            />
-                            <input
-                              type="password"
-                              minLength={6}
-                              autoComplete="new-password"
-                              placeholder="تأكيد الرمز الجديد"
-                              value={recoveryConfirmCode}
-                              onChange={(e) => setRecoveryConfirmCode(e.target.value)}
-                              className="w-full border border-[#3E3B35] bg-[#1C1A17] px-2.5 py-2 text-xs text-white focus:border-[#D8CBB8] focus:outline-none"
-                            />
-                            {recoveryFeedback && (
-                              <p
-                                className={`border p-2 text-[11px] ${
-                                  recoveryFeedback.type === 'ok'
-                                    ? 'border-emerald-800/60 bg-emerald-950/30 text-emerald-200'
-                                    : 'border-red-900/50 bg-red-950/40 text-red-200'
-                                }`}
-                              >
-                                {recoveryFeedback.text}
-                              </p>
-                            )}
-                            <button
-                              type="button"
-                              disabled={recoveryBusy || !recoveryAccountPass || !recoveryNewCode || !recoveryConfirmCode}
-                              onClick={(e) => void handleResetForgottenPasscode(e)}
-                              className="w-full bg-[#D8CBB8] py-2 text-xs font-semibold text-[#171717] transition hover:bg-white disabled:opacity-40"
-                            >
-                              {recoveryBusy ? 'جارٍ التحقق والتعيين...' : 'تعيين الرمز الجديد والدخول فوراً'}
-                            </button>
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-            </form>
           )}
 
           <button
@@ -1778,90 +1360,31 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
               </p>
             </div>
 
-            <form onSubmit={handleRotatePasscode} className="space-y-4 border border-[#2E2C28] bg-[#1C1A17] p-6">
-              <h2 className="text-lg font-semibold">تغيير رمز الدخول الخاص وكلمة المرور</h2>
-              {vaultStatus?.envConfigured ? (
-                <p className="border border-amber-700/60 bg-amber-950/30 p-3 text-xs leading-relaxed text-amber-100">
-                  رمز الدخول الخاص مُدار حالياً عبر متغير البيئة <span className="font-mono" dir="ltr">ROOT_OWNER_ACCESS_CODE</span> في إعدادات Secrets بالمنصة. لتغييره، حدّث القيمة هناك ثم أعد تشغيل الخادم.
-                </p>
-              ) : (
-                <>
-                  <p className="text-xs leading-relaxed text-[#A39E93]">
-                    يُحفظ الرمز مشفّراً بخوارزمية <span className="font-mono" dir="ltr">scrypt</span> مباشرةً داخل قاعدة البيانات بشكل دائم ولا يحتاج إلى أي متغيرات بيئة.
-                  </p>
-                  <input
-                    type="password"
-                    required
-                    autoComplete="current-password"
-                    placeholder="رمز الدخول الحالي"
-                    value={curPasscode}
-                    onChange={(e) => setCurPasscode(e.target.value)}
-                    className="w-full border border-[#3E3B35] bg-[#141311] px-3 py-2 text-sm text-white focus:border-[#D8CBB8] focus:outline-none"
-                  />
-                  <input
-                    type="password"
-                    required
-                    minLength={6}
-                    autoComplete="new-password"
-                    placeholder="رمز الدخول الجديد (6 أحرف فأكثر)"
-                    value={newPasscode}
-                    onChange={(e) => setNewPasscode(e.target.value)}
-                    className="w-full border border-[#3E3B35] bg-[#141311] px-3 py-2 text-sm text-white focus:border-[#D8CBB8] focus:outline-none"
-                  />
-                  <input
-                    type="password"
-                    required
-                    minLength={6}
-                    autoComplete="new-password"
-                    placeholder="تأكيد الرمز الجديد"
-                    value={confirmNewPasscode}
-                    onChange={(e) => setConfirmNewPasscode(e.target.value)}
-                    className="w-full border border-[#3E3B35] bg-[#141311] px-3 py-2 text-sm text-white focus:border-[#D8CBB8] focus:outline-none"
-                  />
-                  {codeFeedback && (
-                    <p
-                      className={`border p-2.5 text-xs ${
-                        codeFeedback.type === 'ok'
-                          ? 'border-emerald-800/60 bg-emerald-950/30 text-emerald-200'
-                          : 'border-red-900/50 bg-red-950/40 text-red-200'
-                      }`}
-                    >
-                      {codeFeedback.text}
-                    </p>
-                  )}
-                  <button
-                    type="submit"
-                    disabled={changingCode}
-                    className="w-full border border-[#D8CBB8] py-2.5 text-sm font-medium text-[#F7F6F3] hover:bg-[#2A2824] disabled:opacity-50"
-                  >
-                    {changingCode ? 'جارٍ التحديث...' : 'حفظ رمز الدخول الجديد'}
-                  </button>
-                </>
-              )}
-
-              <div className="space-y-2 border-t border-[#2E2C28] pt-4">
-                <p className="text-xs font-medium text-[#D8D4CC]">كلمة مرور حساب المبرمج ({user?.email || ROOT_OWNER_EMAIL})</p>
-                {resetFeedback && (
-                  <p
-                    className={`border p-2.5 text-xs ${
-                      resetFeedback.type === 'ok'
-                        ? 'border-emerald-800/60 bg-emerald-950/30 text-emerald-200'
-                        : 'border-red-900/50 bg-red-950/40 text-red-200'
-                    }`}
-                  >
-                    {resetFeedback.text}
-                  </p>
-                )}
+            <div className="space-y-4 border border-[#2E2C28] bg-[#1C1A17] p-6">
+              <h2 className="text-lg font-semibold">حماية الدخول وإدارة البوابات</h2>
+              <p className="border border-emerald-800/60 bg-emerald-950/30 p-3 text-xs leading-relaxed text-emerald-100">
+                دخول المبرمج مفعّل حصراً عبر <strong>مصادقة Google الموثّقة</strong> لحساب المالك (<span className="font-mono" dir="ltr">{user?.email || ROOT_OWNER_EMAIL}</span>) دون الحاجة لبريد/كلمة مرور أو رمز ثانوي.
+              </p>
+              <p className="text-xs leading-relaxed text-[#A39E93]">
+                يمكنك من التبويبات أعلاه إضافة المديرين الرئيسيين، وإنشاء المعارض والفروع، وتعيين حسابات أصحاب الفروع والتحكم بالصلاحيات والأسعار وإعدادات المتجر بالكامل.
+              </p>
+              <div className="grid grid-cols-1 gap-2 pt-2 sm:grid-cols-2">
                 <button
                   type="button"
-                  disabled={resetBusy}
-                  onClick={() => void handleSendOwnerPasswordReset(user?.email || ROOT_OWNER_EMAIL)}
-                  className="w-full border border-[#3E3B35] py-2 text-xs text-[#D8D4CC] transition hover:bg-[#2A2824] hover:text-white disabled:opacity-50"
+                  onClick={() => onNavigate('/admin')}
+                  className="border border-[#D8CBB8] py-2.5 text-xs font-medium text-[#F7F6F3] transition hover:bg-[#2A2824]"
                 >
-                  {resetBusy ? 'جارٍ الإرسال...' : 'إرسال رابط تغيير كلمة مرور الحساب إلى البريد'}
+                  فتح لوحة المدير مباشرة
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void copyPortalLink('/branch-portal', 'بوابة الفروع')}
+                  className="border border-[#3E3B35] py-2.5 text-xs text-[#D8D4CC] transition hover:bg-[#2A2824] hover:text-white"
+                >
+                  نسخ رابط بوابة الفروع
                 </button>
               </div>
-            </form>
+            </div>
           </div>
         )}
       </main>
