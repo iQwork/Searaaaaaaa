@@ -152,17 +152,69 @@ export function generateInvoiceNumber(): string {
   return `INV-${year}-${suffix}`;
 }
 
+export interface CeramicPackPreset {
+  id: string;
+  label: string;
+  dimensions: string;
+  sqmPerCarton: number;
+  piecesPerCarton: number;
+}
+
+/**
+ * Famous real-world ceramic & porcelain box specifications:
+ * - 30x50 cm × 12 pcs = 1.80 m² (0.15 m²/piece)
+ * - 30x60 cm × 10 pcs = 1.80 m² (0.18 m²/piece)
+ * - 30x60 cm × 8 pcs  = 1.44 m² (0.18 m²/piece)
+ * - 60x60 cm × 4 pcs  = 1.44 m² (0.36 m²/piece)
+ * - 60x120 cm × 2 pcs = 1.44 m² (0.72 m²/piece)
+ * - 120x120 cm × 1 pc = 1.44 m² (1.44 m²/piece)
+ */
+export const CERAMIC_PACK_PRESETS: CeramicPackPreset[] = [
+  { id: '30x50_12', label: '30×50 سم · 1.80 م² / 12 قطعة', dimensions: '30×50 سم', sqmPerCarton: 1.8, piecesPerCarton: 12 },
+  { id: '30x60_10', label: '30×60 سم · 1.80 م² / 10 قطع', dimensions: '30×60 سم', sqmPerCarton: 1.8, piecesPerCarton: 10 },
+  { id: '30x60_8', label: '30×60 سم · 1.44 م² / 8 قطع', dimensions: '30×60 سم', sqmPerCarton: 1.44, piecesPerCarton: 8 },
+  { id: '60x60_4', label: '60×60 سم · 1.44 م² / 4 قطع', dimensions: '60×60 سم', sqmPerCarton: 1.44, piecesPerCarton: 4 },
+  { id: '60x120_2', label: '60×120 سم · 1.44 م² / قطعتان', dimensions: '60×120 سم', sqmPerCarton: 1.44, piecesPerCarton: 2 },
+  { id: '120x120_1', label: '120×120 سم · 1.44 م² / قطعة', dimensions: '120×120 سم', sqmPerCarton: 1.44, piecesPerCarton: 1 },
+];
+
 export interface CeramicCalculationResult {
+  /** Legacy / whole-box count for warehouse reservation or summary display */
   cartons: number;
+  /** Exact full sealed cartons required */
+  fullCartons: number;
+  /** Exact remaining loose pieces beyond full cartons */
+  loosePieces: number;
+  /** Coverage of one single piece in square meters */
+  sqmPerPiece: number;
+  /** Actual covered area in square meters for the exact pieces */
   sqm: number;
+  /** Total exact individual pieces */
   pieces: number;
   unitPrice: number;
   subtotal: number;
+  /** Short breakdown e.g. "3 كارتون + 6 قطع" */
+  breakdownShort: string;
+  /** Clear customer-facing recommendation e.g. "يجب شراء 3 كارتون و 6 قطع فقط (6.3 م²)" */
+  recommendationText: string;
+}
+
+function formatCartonsArabic(n: number): string {
+  return `${n} كارتون`;
+}
+
+function formatPiecesArabic(n: number): string {
+  if (n === 1) return 'قطعة واحدة';
+  if (n === 2) return 'قطعتين';
+  if (n >= 3 && n <= 10) return `${n} قطع`;
+  return `${n} قطعة`;
 }
 
 /**
  * Exact ceramic domain calculation:
  * Respects sqmPerCarton and piecesPerCarton uniquely per product.
+ * Example: 1.80 m²/carton with 12 pcs/carton (0.15 m²/pc):
+ * Ordering 6.3 m² (= 42 pieces) yields: 3 full cartons + 6 loose pieces ("يجب شراء 3 كارتون و 6 قطع فقط").
  */
 export function calculateCeramicQuantity(
   product: Pick<ProductRecord, 'sqmPerCarton' | 'piecesPerCarton'>,
@@ -172,8 +224,32 @@ export function calculateCeramicQuantity(
 ): CeramicCalculationResult {
   const qty = Math.max(0.01, Number.isFinite(rawQty) ? rawQty : 1);
   const sqmPerCarton = product.sqmPerCarton > 0 ? product.sqmPerCarton : 1;
-  const piecesPerCarton = product.piecesPerCarton > 0 ? product.piecesPerCarton : 1;
+  const piecesPerCarton = Math.max(1, Math.round(product.piecesPerCarton > 0 ? product.piecesPerCarton : 1));
+  const sqmPerPiece = Number((sqmPerCarton / piecesPerCarton).toFixed(4));
 
+  const effectiveCartonPrice =
+    pricing && pricing.pricePerCarton > 0
+      ? pricing.pricePerCarton
+      : pricing && pricing.pricePerMeter > 0
+      ? Math.round(pricing.pricePerMeter * sqmPerCarton)
+      : 0;
+
+  const effectiveMeterPrice =
+    pricing && pricing.pricePerMeter > 0
+      ? pricing.pricePerMeter
+      : effectiveCartonPrice > 0
+      ? Math.round(effectiveCartonPrice / sqmPerCarton)
+      : 0;
+
+  const effectivePiecePrice =
+    pricing && pricing.pricePerPiece > 0
+      ? pricing.pricePerPiece
+      : effectiveCartonPrice > 0
+      ? Math.round(effectiveCartonPrice / piecesPerCarton)
+      : 0;
+
+  let fullCartons = 0;
+  let loosePieces = 0;
   let cartons = 1;
   let sqm = sqmPerCarton;
   let pieces = piecesPerCarton;
@@ -181,29 +257,67 @@ export function calculateCeramicQuantity(
   let subtotal = 0;
 
   if (saleUnit === 'carton') {
-    cartons = Math.ceil(qty);
-    sqm = Number((cartons * sqmPerCarton).toFixed(2));
-    pieces = Math.round(cartons * piecesPerCarton);
-    unitPrice = pricing?.pricePerCarton ?? (pricing ? Math.round(pricing.pricePerMeter * sqmPerCarton) : 0);
-    subtotal = Math.round(cartons * unitPrice);
+    fullCartons = Math.max(1, Math.ceil(qty - 1e-9));
+    loosePieces = 0;
+    cartons = fullCartons;
+    pieces = Math.round(fullCartons * piecesPerCarton);
+    sqm = Number((fullCartons * sqmPerCarton).toFixed(2));
+    unitPrice = effectiveCartonPrice;
+    subtotal = Math.round(fullCartons * unitPrice);
   } else if (saleUnit === 'sqm') {
-    cartons = Math.max(1, Math.ceil(qty / sqmPerCarton));
-    sqm = Number((cartons * sqmPerCarton).toFixed(2));
-    pieces = Math.round(cartons * piecesPerCarton);
-    unitPrice = pricing?.pricePerMeter ?? 0;
-    subtotal = Math.round(sqm * unitPrice);
-  } else {
-    pieces = Math.ceil(qty);
+    const rawPieces = qty / (sqmPerCarton / piecesPerCarton);
+    pieces = Math.max(1, Math.ceil(rawPieces - 1e-9));
+    fullCartons = Math.floor(pieces / piecesPerCarton);
+    loosePieces = pieces % piecesPerCarton;
     cartons = Math.max(1, Math.ceil(pieces / piecesPerCarton));
-    const sqmPerPiece = sqmPerCarton / piecesPerCarton;
-    sqm = Number((pieces * sqmPerPiece).toFixed(2));
-    unitPrice =
-      pricing?.pricePerPiece ??
-      (pricing ? Math.round((pricing.pricePerCarton || pricing.pricePerMeter * sqmPerCarton) / piecesPerCarton) : 0);
-    subtotal = Math.round(pieces * unitPrice);
+    sqm = Number((pieces * (sqmPerCarton / piecesPerCarton)).toFixed(2));
+    unitPrice = effectiveMeterPrice;
+    if (pricing) {
+      subtotal =
+        loosePieces === 0
+          ? Math.round(fullCartons * effectiveCartonPrice)
+          : Math.round(fullCartons * effectiveCartonPrice + loosePieces * effectivePiecePrice);
+    }
+  } else {
+    pieces = Math.max(1, Math.ceil(qty - 1e-9));
+    fullCartons = Math.floor(pieces / piecesPerCarton);
+    loosePieces = pieces % piecesPerCarton;
+    cartons = Math.max(1, Math.ceil(pieces / piecesPerCarton));
+    sqm = Number((pieces * (sqmPerCarton / piecesPerCarton)).toFixed(2));
+    unitPrice = effectivePiecePrice;
+    if (pricing) {
+      subtotal =
+        loosePieces === 0 && fullCartons > 0
+          ? Math.round(fullCartons * effectiveCartonPrice)
+          : Math.round(fullCartons * effectiveCartonPrice + loosePieces * effectivePiecePrice);
+    }
   }
 
-  return { cartons, sqm, pieces, unitPrice, subtotal };
+  let breakdownShort = '';
+  let recommendationText = '';
+  if (fullCartons > 0 && loosePieces > 0) {
+    breakdownShort = `${fullCartons} كارتون و ${formatPiecesArabic(loosePieces)}`;
+    recommendationText = `يجب شراء ${formatCartonsArabic(fullCartons)} و ${formatPiecesArabic(loosePieces)} فقط (${sqm} م²)`;
+  } else if (fullCartons > 0) {
+    breakdownShort = `${fullCartons} كارتون`;
+    recommendationText = `يجب شراء ${formatCartonsArabic(fullCartons)} فقط (${pieces} قطعة · ${sqm} م²)`;
+  } else {
+    breakdownShort = formatPiecesArabic(loosePieces);
+    recommendationText = `يجب شراء ${formatPiecesArabic(loosePieces)} فقط (${sqm} م²)`;
+  }
+
+  return {
+    cartons,
+    fullCartons,
+    loosePieces,
+    sqmPerPiece,
+    sqm,
+    pieces,
+    unitPrice,
+    subtotal,
+    breakdownShort,
+    recommendationText,
+  };
 }
 
 export function normalizeIraqPhoneForWhatsApp(phone: string): string {

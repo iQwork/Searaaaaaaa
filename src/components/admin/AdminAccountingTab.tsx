@@ -75,9 +75,12 @@ export function AdminAccountingTab({
   onRefresh,
   onNotify,
 }: Props) {
-  const [sub, setSub] = useState<'pnl' | 'reports' | 'invoices' | 'suppliers' | 'expenses'>('pnl');
+  const [sub, setSub] = useState<'pnl' | 'receivables' | 'reports' | 'invoices' | 'suppliers' | 'expenses'>('pnl');
   const [previewInvoice, setPreviewInvoice] = useState<InvoiceRecord | null>(null);
   const [pdfTemplate, setPdfTemplate] = useState<InvoicePdfTemplate>(() => readSavedTemplate());
+  const [recFilter, setRecFilter] = useState<'all' | 'open' | 'partial' | 'unpaid' | 'paid'>('open');
+  const [recSearch, setRecSearch] = useState('');
+  const [planMonths, setPlanMonths] = useState(3);
 
   const handleTemplateChange = (next: InvoicePdfTemplate) => {
     setPdfTemplate(next);
@@ -400,30 +403,352 @@ export function AdminAccountingTab({
     [transactions]
   );
 
+  const filteredReceivables = useMemo(() => {
+    const q = recSearch.trim().toLowerCase();
+    return invoices.filter((inv) => {
+      const rem = Number(inv.remainingAmount || 0);
+      const paid = Number(inv.paidAmount || 0);
+      if (recFilter === 'open' && rem <= 0) return false;
+      if (recFilter === 'partial' && !(rem > 0 && paid > 0)) return false;
+      if (recFilter === 'unpaid' && !(rem > 0 && paid <= 0)) return false;
+      if (recFilter === 'paid' && rem > 0) return false;
+      if (!q) return true;
+      return (
+        inv.invoiceNumber.toLowerCase().includes(q) ||
+        inv.customerName.toLowerCase().includes(q) ||
+        (inv.customerPhone || '').toLowerCase().includes(q) ||
+        (inv.orderNumber || '').toLowerCase().includes(q)
+      );
+    });
+  }, [invoices, recFilter, recSearch]);
+
+  const openInvoicesCount = useMemo(
+    () => invoices.filter((i) => Number(i.remainingAmount || 0) > 0).length,
+    [invoices]
+  );
+
+  const exportAllInvoicesPdf = async () => {
+    setExportingPdf(true);
+    try {
+      await exportTablePdf({
+        titleAr: 'كشف شامل لجميع الفواتير والأقساط',
+        titleEn: 'Complete Invoices & Installments Statement',
+        storeName: settings.storeName,
+        storeLogoUrl: settings.logoUrl,
+        accentColor: settings.accentColor,
+        summaryCards: [
+          { labelAr: 'عدد الفواتير', labelEn: 'Invoices', value: String(invoices.length) },
+          { labelAr: 'إجمالي المبيعات', labelEn: 'Billed Total', value: formatCurrencyAmount(invoices.reduce((s, i) => s + Number(i.finalTotal || 0), 0), settings.currency) },
+          { labelAr: 'إجمالي المحصل', labelEn: 'Collected', value: formatCurrencyAmount(invoices.reduce((s, i) => s + Number(i.paidAmount || 0), 0), settings.currency) },
+          { labelAr: 'المتبقي / ذمم', labelEn: 'Receivables', value: formatCurrencyAmount(pnl.customerReceivables, settings.currency), accent: true },
+        ],
+        columns: [
+          { headerAr: 'رقم الفاتورة', headerEn: 'Invoice', align: 'center' },
+          { headerAr: 'التاريخ', headerEn: 'Date', align: 'center' },
+          { headerAr: 'العميل', headerEn: 'Customer', align: 'right' },
+          { headerAr: 'الهاتف', headerEn: 'Phone', align: 'center' },
+          { headerAr: 'الإجمالي', headerEn: 'Total', align: 'left' },
+          { headerAr: 'المدفوع', headerEn: 'Paid', align: 'left' },
+          { headerAr: 'المتبقي', headerEn: 'Remaining', align: 'left' },
+          { headerAr: 'الحالة', headerEn: 'Status', align: 'center' },
+        ],
+        rows: invoices.map((inv) => [
+          inv.invoiceNumber,
+          formatDate(inv.createdAt),
+          inv.customerName,
+          inv.customerPhone || '—',
+          formatCurrencyAmount(inv.finalTotal, settings.currency),
+          formatCurrencyAmount(inv.paidAmount, settings.currency),
+          formatCurrencyAmount(inv.remainingAmount, settings.currency),
+          inv.remainingAmount <= 0 ? 'مدفوعة' : inv.paidAmount > 0 ? 'واصل جزء' : 'آجل / أقساط',
+        ]),
+        footerNote: settings.invoiceFooterNote,
+        filename: 'all-invoices-installments.pdf',
+        orientation: 'landscape',
+      });
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
   return (
-    <div className="space-y-6">
-      <div className="no-print flex flex-wrap gap-2">
-        {[
-          { id: 'pnl', label: 'الأرباح والخسائر والصندوق' },
-          { id: 'reports', label: 'التقارير الدورية والأكثر مبيعاً' },
-          { id: 'invoices', label: `الفواتير (${invoices.length})` },
-          { id: 'suppliers', label: `الموردون والمشتريات (${suppliers.length})` },
-          { id: 'expenses', label: `المصروفات (${expenses.length})` },
-        ].map((t) => (
+    <div className="space-y-5">
+      {/* Studio Admin Sub-Navigation + Comprehensive Export Bar */}
+      <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E4E4E7] bg-white p-3 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+        <div className="flex flex-wrap gap-1.5">
+          {[
+            { id: 'pnl', label: 'الأرباح والخسائر والصندوق' },
+            { id: 'receivables', label: `الأقساط والذمم (${openInvoicesCount})` },
+            { id: 'reports', label: 'التقارير الدورية' },
+            { id: 'invoices', label: `الفواتير (${invoices.length})` },
+            { id: 'suppliers', label: `الموردون والمشتريات (${suppliers.length})` },
+            { id: 'expenses', label: `المصروفات (${expenses.length})` },
+          ].map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setSub(t.id as typeof sub)}
+              className={`rounded-lg px-3.5 py-2 text-xs font-medium transition ${
+                sub === t.id
+                  ? 'bg-[#18181B] text-white shadow-xs'
+                  : 'border border-[#E4E4E7] bg-[#FAFAFA] text-[#3F3F46] hover:bg-[#F4F4F5]'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
-            key={t.id}
             type="button"
-            onClick={() => setSub(t.id as typeof sub)}
-            className={`px-4 py-2 text-xs font-medium ${sub === t.id ? 'bg-[#1E1D1B] text-white' : 'border border-[#D4D0C8] bg-white'}`}
+            disabled={exportingPdf || invoices.length === 0}
+            onClick={() => void exportAllInvoicesPdf()}
+            className="flex h-8 items-center gap-1.5 rounded-lg bg-[#18181B] px-3 text-[11px] font-medium text-white hover:bg-[#27272A] disabled:opacity-50"
           >
-            {t.label}
+            <FileDown className="h-3.5 w-3.5" />
+            تصدير كل الفواتير PDF
           </button>
-        ))}
+          <button
+            type="button"
+            onClick={() =>
+              exportToCsv(
+                'all-accounting-invoices.csv',
+                ['رقم الفاتورة', 'رقم الطلب', 'التاريخ', 'العميل', 'الهاتف', 'الإجمالي', 'المدفوع', 'المتبقي', 'الحالة'],
+                invoices.map((i) => [
+                  i.invoiceNumber,
+                  i.orderNumber || '',
+                  formatDate(i.createdAt),
+                  i.customerName,
+                  i.customerPhone || '',
+                  i.finalTotal,
+                  i.paidAmount,
+                  i.remainingAmount,
+                  i.remainingAmount <= 0 ? 'مدفوعة' : i.paidAmount > 0 ? 'واصل جزء' : 'آجل / أقساط',
+                ])
+              )
+            }
+            className="h-8 rounded-lg border border-[#E4E4E7] bg-white px-3 text-[11px] font-medium text-[#3F3F46] hover:bg-[#F4F4F5]"
+          >
+            كل الفواتير CSV
+          </button>
+        </div>
       </div>
+
+      {/* Dedicated Installments, Partial Payments & Receivables Sub-Tab */}
+      {sub === 'receivables' && (
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div className="rounded-xl border border-[#E4E4E7] bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+              <p className="text-xs text-[#71717A]">إجمالي الذمم والأقساط المتبقية</p>
+              <p className="mt-2 font-mono text-2xl font-bold tabular-nums text-[#09090B]">
+                {formatCurrencyAmount(pnl.customerReceivables, settings.currency)}
+              </p>
+              <p className="mt-1 text-[11px] text-[#71717A]">{openInvoicesCount} فاتورة غير مسددة بالكامل</p>
+            </div>
+            <div className="rounded-xl border border-[#E4E4E7] bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+              <p className="text-xs text-[#71717A]">إجمالي المبالغ المحصلة من الفواتير</p>
+              <p className="mt-2 font-mono text-2xl font-bold tabular-nums text-emerald-700">
+                {formatCurrencyAmount(invoices.reduce((s, i) => s + Number(i.paidAmount || 0), 0), settings.currency)}
+              </p>
+              <p className="mt-1 text-[11px] text-[#71717A]">موزعة على {invoices.length} فاتورة رسمية</p>
+            </div>
+            <div className="rounded-xl border border-[#E4E4E7] bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+              <p className="text-xs text-[#71717A]">حاسبة تقسيم الأقساط السريعة</p>
+              <div className="mt-2 flex items-center gap-2">
+                <select
+                  value={planMonths}
+                  onChange={(e) => setPlanMonths(Number(e.target.value))}
+                  className="h-9 rounded-lg border border-[#E4E4E7] bg-white px-2.5 text-xs font-medium"
+                >
+                  {[2, 3, 4, 6, 10, 12].map((m) => (
+                    <option key={m} value={m}>{m} أقساط</option>
+                  ))}
+                </select>
+                <span className="font-mono text-sm font-bold text-[#09090B]">
+                  {formatCurrencyAmount(planMonths > 0 ? Math.ceil(pnl.customerReceivables / planMonths) : 0, settings.currency)}/قسط
+                </span>
+              </div>
+              <p className="mt-1 text-[11px] text-[#71717A]">تقدير توزيع إجمالي الذمم على {planMonths} دفعات</p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 rounded-xl border border-[#E4E4E7] bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+            <input
+              value={recSearch}
+              onChange={(e) => setRecSearch(e.target.value)}
+              placeholder="بحث باسم العميل، رقم الفاتورة، الهاتف..."
+              className="h-9 min-w-[220px] flex-1 rounded-lg border border-[#E4E4E7] bg-[#FAFAFA] px-3 text-xs focus:border-[#18181B] focus:bg-white focus:outline-none"
+            />
+            {[
+              { id: 'open' as const, label: 'الذمم المفتوحة' },
+              { id: 'partial' as const, label: 'واصل جزء' },
+              { id: 'unpaid' as const, label: 'آجل بالكامل' },
+              { id: 'paid' as const, label: 'مسددة بالكامل' },
+              { id: 'all' as const, label: 'الكل' },
+            ].map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setRecFilter(f.id)}
+                className={`h-9 rounded-lg px-3 text-xs font-medium transition ${
+                  recFilter === f.id
+                    ? 'bg-[#18181B] text-white'
+                    : 'border border-[#E4E4E7] bg-white text-[#3F3F46] hover:bg-[#F4F4F5]'
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="overflow-hidden rounded-xl border border-[#E4E4E7] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+            <div className="overflow-x-auto">
+              <table className="w-full text-right text-xs">
+                <thead className="border-b border-[#E4E4E7] bg-[#FAFAFA] text-[#71717A]">
+                  <tr>
+                    <th className="px-4 py-3 font-medium">رقم الفاتورة</th>
+                    <th className="px-4 py-3 font-medium">العميل</th>
+                    <th className="px-4 py-3 font-medium">الإجمالي</th>
+                    <th className="px-4 py-3 font-medium">المدفوع</th>
+                    <th className="px-4 py-3 font-medium">المتبقي</th>
+                    <th className="px-4 py-3 font-medium">نسبة السداد</th>
+                    <th className="px-4 py-3 font-medium">القسط التقديري ({planMonths})</th>
+                    <th className="px-4 py-3 font-medium">إجراءات</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#F4F4F5]">
+                  {filteredReceivables.map((inv) => {
+                    const pct = inv.finalTotal > 0 ? Math.min(100, Math.round((inv.paidAmount / inv.finalTotal) * 100)) : 100;
+                    const installmentEst = inv.remainingAmount > 0 ? Math.ceil(inv.remainingAmount / planMonths) : 0;
+                    return (
+                      <React.Fragment key={inv.id}>
+                        <tr className="hover:bg-[#FAFAFA]">
+                          <td className="px-4 py-3 font-mono font-semibold text-[#09090B]" dir="ltr">{inv.invoiceNumber}</td>
+                          <td className="px-4 py-3">
+                            <p className="font-medium text-[#09090B]">{inv.customerName}</p>
+                            <p className="font-mono text-[10px] text-[#71717A]" dir="ltr">{inv.customerPhone || '—'}</p>
+                          </td>
+                          <td className="px-4 py-3 font-mono tabular-nums">{formatCurrencyAmount(inv.finalTotal, settings.currency)}</td>
+                          <td className="px-4 py-3 font-mono font-semibold tabular-nums text-emerald-700">{formatCurrencyAmount(inv.paidAmount, settings.currency)}</td>
+                          <td className="px-4 py-3 font-mono font-semibold tabular-nums text-rose-700">{formatCurrencyAmount(inv.remainingAmount, settings.currency)}</td>
+                          <td className="px-4 py-3 min-w-[120px]">
+                            <div className="flex items-center gap-2">
+                              <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[#F4F4F5]">
+                                <div className="h-full rounded-full bg-[#18181B]" style={{ width: `${pct}%` }} />
+                              </div>
+                              <span className="font-mono text-[10px] font-semibold text-[#52525B]">{pct}%</span>
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 font-mono tabular-nums text-[#52525B]">
+                            {installmentEst > 0 ? formatCurrencyAmount(installmentEst, settings.currency) : 'مسددة'}
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="flex flex-wrap gap-1.5">
+                              {inv.remainingAmount > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSettleInvId(settleInvId === inv.id ? null : inv.id);
+                                    setSettleInvAmount(installmentEst > 0 ? installmentEst : inv.remainingAmount);
+                                  }}
+                                  className="rounded-lg bg-[#18181B] px-3 py-1 text-[11px] font-medium text-white hover:bg-[#27272A]"
+                                >
+                                  تسديد دفعة
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={exportingPdf}
+                                onClick={async () => {
+                                  setExportingPdf(true);
+                                  try {
+                                    await exportInvoicePdf(inv, settings, undefined, products, pdfTemplate);
+                                  } finally {
+                                    setExportingPdf(false);
+                                  }
+                                }}
+                                className="rounded-lg border border-[#E4E4E7] bg-white px-2.5 py-1 text-[11px] font-medium text-[#3F3F46] hover:bg-[#F4F4F5] disabled:opacity-50"
+                              >
+                                PDF
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                        {settleInvId === inv.id && (
+                          <tr className="bg-[#FAFAFA]">
+                            <td colSpan={8} className="px-4 py-3">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-xs font-medium text-[#09090B]">
+                                  تحصيل دفعة للفاتورة <span className="font-mono" dir="ltr">{inv.invoiceNumber}</span>:
+                                </span>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={inv.remainingAmount}
+                                  value={numInputValue(settleInvAmount)}
+                                  onChange={(e) => setSettleInvAmount(Math.max(0, Math.min(inv.remainingAmount, parseNumInput(e.target.value))))}
+                                  className="h-8 w-36 rounded-lg border border-[#E4E4E7] bg-white px-2.5 font-mono text-xs"
+                                />
+                                {[25, 50, 100].map((pctBtn) => (
+                                  <button
+                                    key={pctBtn}
+                                    type="button"
+                                    onClick={() => setSettleInvAmount(Math.round((inv.remainingAmount * pctBtn) / 100))}
+                                    className="h-8 rounded-lg border border-[#E4E4E7] bg-white px-2.5 font-mono text-[10px] hover:bg-[#F4F4F5]"
+                                  >
+                                    {pctBtn === 100 ? 'كامل المتبقي' : `${pctBtn}%`}
+                                  </button>
+                                ))}
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      await settleInvoicePayment({
+                                        invoiceId: inv.id,
+                                        invoiceNumber: inv.invoiceNumber,
+                                        branchId: inv.branchId,
+                                        customerName: inv.customerName,
+                                        currentPaid: inv.paidAmount,
+                                        finalTotal: inv.finalTotal,
+                                        paymentAmount: settleInvAmount,
+                                        actorRole,
+                                      });
+                                      setSettleInvId(null);
+                                      onNotify(`تم تسجيل دفعة بقيمة ${formatCurrencyAmount(settleInvAmount, settings.currency)} للفاتورة ${inv.invoiceNumber}.`);
+                                      await onRefresh();
+                                    } catch (err) {
+                                      onNotify(err instanceof Error ? err.message : 'تعذر تسجيل الدفعة.');
+                                    }
+                                  }}
+                                  className="h-8 rounded-lg bg-emerald-700 px-4 text-xs font-medium text-white hover:bg-emerald-800"
+                                >
+                                  تأكيد التحصيل
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
+                  {filteredReceivables.length === 0 && (
+                    <tr>
+                      <td colSpan={8} className="px-4 py-10 text-center text-xs text-[#71717A]">
+                        لا توجد فواتير مطابقة لمرشح الذمم والأقساط الحالي.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
 
       {sub === 'pnl' && (
         <div className="space-y-6">
-          <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+          <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-5">
             {[
               { label: 'إجمالي الإيرادات', val: pnl.revenue },
               { label: 'تكلفة البضاعة المباعة (COGS)', val: pnl.cogs },
@@ -433,50 +758,50 @@ export function AdminAccountingTab({
               { label: 'رصيد الصندوق (التدفق النقدي)', val: pnl.cashBalance },
               { label: 'المدفوع للموردين', val: pnl.purchasePayments },
               { label: 'ديون الموردين المتبقية', val: pnl.supplierDebts },
-              { label: 'ذمم العملاء المتبقية (آجل)', val: pnl.customerReceivables },
+              { label: 'ذمم العملاء / الأقساط المتبقية', val: pnl.customerReceivables },
             ].map((k) => (
-              <div key={k.label} className="border border-[#E2DFD9] bg-white p-4">
-                <p className="text-xs text-[#6B6760]">{k.label}</p>
-                <p className="mt-1 font-mono text-lg font-bold tabular-nums">{formatCurrencyAmount(k.val, settings.currency)}</p>
+              <div key={k.label} className="rounded-xl border border-[#E4E4E7] bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+                <p className="text-[11px] text-[#71717A]">{k.label}</p>
+                <p className="mt-1.5 font-mono text-lg font-bold tabular-nums text-[#09090B]">{formatCurrencyAmount(k.val, settings.currency)}</p>
               </div>
             ))}
           </div>
 
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-            <div className="border border-[#E2DFD9] bg-white p-5">
-              <h3 className="mb-4 text-sm font-semibold">تقرير الأرباح والخسائر (IQD)</h3>
+            <div className="rounded-xl border border-[#E4E4E7] bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+              <h3 className="mb-4 text-sm font-semibold text-[#09090B]">تقرير الأرباح والخسائر (IQD)</h3>
               <div className="h-64 w-full" dir="ltr">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={chartData}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#E2DFD9" />
-                    <XAxis dataKey="name" tick={{ fontSize: 11 }} />
-                    <YAxis tick={{ fontSize: 11 }} />
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E4E4E7" />
+                    <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#71717A' }} />
+                    <YAxis tick={{ fontSize: 11, fill: '#71717A' }} />
                     <Tooltip formatter={(v) => formatIQD(Number(v))} />
-                    <Bar dataKey="value" fill="#1E1D1B" />
+                    <Bar dataKey="value" fill="#18181B" radius={[6, 6, 0, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
             </div>
 
-            <div className="border border-[#E2DFD9] bg-white p-5">
-              <h3 className="mb-4 text-sm font-semibold">مبيعات المتجر والفروع</h3>
+            <div className="rounded-xl border border-[#E4E4E7] bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+              <h3 className="mb-4 text-sm font-semibold text-[#09090B]">مبيعات المتجر والفروع</h3>
               <div className="h-64 w-full" dir="ltr">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={branchSales}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#E2DFD9" />
-                    <XAxis dataKey="name" tick={{ fontSize: 11 }} />
-                    <YAxis tick={{ fontSize: 11 }} />
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E4E4E7" />
+                    <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#71717A' }} />
+                    <YAxis tick={{ fontSize: 11, fill: '#71717A' }} />
                     <Tooltip formatter={(v) => formatIQD(Number(v))} />
-                    <Bar dataKey="total" fill="#736B5E" />
+                    <Bar dataKey="total" fill="#52525B" radius={[6, 6, 0, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
             </div>
           </div>
 
-          <div className="overflow-x-auto border border-[#E2DFD9] bg-white">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2DFD9] px-4 py-3">
-              <span className="text-sm font-semibold">سجل الحركات المالية ({sortedTransactions.length})</span>
+          <div className="overflow-hidden rounded-xl border border-[#E4E4E7] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E4E7] px-4 py-3">
+              <span className="text-sm font-semibold text-[#09090B]">سجل الحركات المالية ({sortedTransactions.length})</span>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
@@ -514,7 +839,7 @@ export function AdminAccountingTab({
                       setExportingPdf(false);
                     }
                   }}
-                  className="flex items-center gap-1 border border-[#1E1D1B] bg-[#1E1D1B] px-3 py-1 text-xs text-white disabled:opacity-50"
+                  className="flex items-center gap-1 rounded-lg bg-[#18181B] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#27272A] disabled:opacity-50"
                 >
                   <FileDown className="h-3.5 w-3.5" />
                   {exportingPdf ? 'جارٍ التصدير...' : 'تصدير PDF'}
@@ -534,34 +859,40 @@ export function AdminAccountingTab({
                       ])
                     )
                   }
-                  className="border border-[#D4D0C8] px-3 py-1 text-xs"
+                  className="rounded-lg border border-[#E4E4E7] bg-white px-3 py-1.5 text-xs font-medium text-[#3F3F46] hover:bg-[#F4F4F5]"
                 >
                   تصدير CSV
                 </button>
               </div>
             </div>
+            <div className="overflow-x-auto">
             <table className="w-full text-right text-xs">
-              <thead className="border-b border-[#E2DFD9] bg-[#FAF9F6] text-[#6B6760]">
+              <thead className="border-b border-[#E4E4E7] bg-[#FAFAFA] text-[#71717A]">
                 <tr>
-                  <th className="p-3">التاريخ</th>
-                  <th className="p-3">النوع</th>
-                  <th className="p-3">الوصف</th>
-                  <th className="p-3">الاتجاه</th>
-                  <th className="p-3">المبلغ</th>
+                  <th className="p-3 font-medium">التاريخ</th>
+                  <th className="p-3 font-medium">النوع</th>
+                  <th className="p-3 font-medium">الوصف</th>
+                  <th className="p-3 font-medium">الاتجاه</th>
+                  <th className="p-3 font-medium">المبلغ</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E2DFD9]">
+              <tbody className="divide-y divide-[#F4F4F5]">
                 {sortedTransactions.map((t) => (
-                  <tr key={t.id}>
-                    <td className="p-3 font-mono text-[11px] whitespace-nowrap text-[#6B6760]">{formatDateTime(t.createdAt)}</td>
+                  <tr key={t.id} className="hover:bg-[#FAFAFA]">
+                    <td className="p-3 font-mono text-[11px] whitespace-nowrap text-[#71717A]">{formatDateTime(t.createdAt)}</td>
                     <td className="p-3 font-mono">{t.type}</td>
                     <td className="p-3">{t.description}</td>
-                    <td className="p-3">{t.direction === 'in' ? 'داخل' : 'خارج'}</td>
-                    <td className="p-3 font-mono font-semibold tabular-nums">{formatIQD(t.amount)}</td>
+                    <td className="p-3">
+                      <span className={`inline-block rounded-md px-2 py-0.5 text-[10px] font-medium ${t.direction === 'in' ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>
+                        {t.direction === 'in' ? 'داخل' : 'خارج'}
+                      </span>
+                    </td>
+                    <td className="p-3 font-mono font-semibold tabular-nums text-[#09090B]">{formatIQD(t.amount)}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
+            </div>
           </div>
         </div>
       )}
@@ -569,27 +900,27 @@ export function AdminAccountingTab({
       {sub === 'reports' && (
         <div className="space-y-6">
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-            <div className="border border-[#E2DFD9] bg-white p-5">
-              <p className="text-xs text-[#6B6760]">مبيعات اليوم</p>
-              <p className="mt-1 font-mono text-2xl font-bold tabular-nums">{formatIQD(periodSales.dailyTotal)}</p>
-              <p className="mt-1 text-xs text-[#6B6760]">عدد الطلبات: {periodSales.dailyCount}</p>
+            <div className="rounded-xl border border-[#E4E4E7] bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+              <p className="text-xs text-[#71717A]">مبيعات اليوم</p>
+              <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-[#09090B]">{formatIQD(periodSales.dailyTotal)}</p>
+              <p className="mt-1 text-xs text-[#71717A]">عدد الطلبات: {periodSales.dailyCount}</p>
             </div>
-            <div className="border border-[#E2DFD9] bg-white p-5">
-              <p className="text-xs text-[#6B6760]">مبيعات هذا الشهر</p>
-              <p className="mt-1 font-mono text-2xl font-bold tabular-nums">{formatIQD(periodSales.monthlyTotal)}</p>
-              <p className="mt-1 text-xs text-[#6B6760]">عدد الطلبات: {periodSales.monthlyCount}</p>
+            <div className="rounded-xl border border-[#E4E4E7] bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+              <p className="text-xs text-[#71717A]">مبيعات هذا الشهر</p>
+              <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-[#09090B]">{formatIQD(periodSales.monthlyTotal)}</p>
+              <p className="mt-1 text-xs text-[#71717A]">عدد الطلبات: {periodSales.monthlyCount}</p>
             </div>
-            <div className="border border-[#E2DFD9] bg-white p-5">
-              <p className="text-xs text-[#6B6760]">مبيعات هذه السنة</p>
-              <p className="mt-1 font-mono text-2xl font-bold tabular-nums">{formatIQD(periodSales.yearlyTotal)}</p>
-              <p className="mt-1 text-xs text-[#6B6760]">عدد الطلبات: {periodSales.yearlyCount}</p>
+            <div className="rounded-xl border border-[#E4E4E7] bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+              <p className="text-xs text-[#71717A]">مبيعات هذه السنة</p>
+              <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-[#09090B]">{formatIQD(periodSales.yearlyTotal)}</p>
+              <p className="mt-1 text-xs text-[#71717A]">عدد الطلبات: {periodSales.yearlyCount}</p>
             </div>
           </div>
 
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-            <div className="overflow-x-auto border border-[#E2DFD9] bg-white">
-              <div className="flex items-center justify-between border-b border-[#E2DFD9] px-4 py-3">
-                <span className="text-sm font-semibold">المنتجات الأكثر مبيعاً</span>
+            <div className="overflow-hidden rounded-xl border border-[#E4E4E7] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+              <div className="flex items-center justify-between border-b border-[#E4E4E7] px-4 py-3">
+                <span className="text-sm font-semibold text-[#09090B]">المنتجات الأكثر مبيعاً</span>
                 <button
                   type="button"
                   disabled={exportingPdf}
@@ -620,26 +951,27 @@ export function AdminAccountingTab({
                       setExportingPdf(false);
                     }
                   }}
-                  className="flex items-center gap-1 border border-[#1E1D1B] px-2.5 py-1 text-[11px] font-medium hover:bg-[#1E1D1B] hover:text-white disabled:opacity-50"
+                  className="flex items-center gap-1 rounded-lg border border-[#E4E4E7] px-2.5 py-1 text-[11px] font-medium hover:bg-[#18181B] hover:text-white disabled:opacity-50"
                 >
                   <FileDown className="h-3 w-3" /> PDF
                 </button>
               </div>
+              <div className="overflow-x-auto">
               <table className="w-full text-right text-xs">
-                <thead className="border-b border-[#E2DFD9] bg-[#FAF9F6] text-[#6B6760]">
+                <thead className="border-b border-[#E4E4E7] bg-[#FAFAFA] text-[#71717A]">
                   <tr>
-                    <th className="p-3">المنتج</th>
-                    <th className="p-3">الكارتونات</th>
-                    <th className="p-3">الأمتار (م²)</th>
-                    <th className="p-3">الإيراد</th>
+                    <th className="p-3 font-medium">المنتج</th>
+                    <th className="p-3 font-medium">الكارتونات</th>
+                    <th className="p-3 font-medium">الأمتار (م²)</th>
+                    <th className="p-3 font-medium">الإيراد</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#E2DFD9]">
+                <tbody className="divide-y divide-[#F4F4F5]">
                   {productPerformance.best.map((p) => (
-                    <tr key={p.sku}>
+                    <tr key={p.sku} className="hover:bg-[#FAFAFA]">
                       <td className="p-3">
-                        <p className="font-medium">{p.name}</p>
-                        <p className="font-mono text-[10px] text-[#6B6760]">{p.sku}</p>
+                        <p className="font-medium text-[#09090B]">{p.name}</p>
+                        <p className="font-mono text-[10px] text-[#71717A]">{p.sku}</p>
                       </td>
                       <td className="p-3 font-mono tabular-nums">{p.cartons}</td>
                       <td className="p-3 font-mono tabular-nums">{p.sqm.toFixed(2)}</td>
@@ -648,11 +980,12 @@ export function AdminAccountingTab({
                   ))}
                 </tbody>
               </table>
+              </div>
             </div>
 
-            <div className="overflow-x-auto border border-[#E2DFD9] bg-white">
-              <div className="flex items-center justify-between border-b border-[#E2DFD9] px-4 py-3">
-                <span className="text-sm font-semibold">المنتجات الأقل مبيعاً</span>
+            <div className="overflow-hidden rounded-xl border border-[#E4E4E7] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+              <div className="flex items-center justify-between border-b border-[#E4E4E7] px-4 py-3">
+                <span className="text-sm font-semibold text-[#09090B]">المنتجات الأقل مبيعاً</span>
                 <button
                   type="button"
                   disabled={exportingPdf}
@@ -683,26 +1016,27 @@ export function AdminAccountingTab({
                       setExportingPdf(false);
                     }
                   }}
-                  className="flex items-center gap-1 border border-[#1E1D1B] px-2.5 py-1 text-[11px] font-medium hover:bg-[#1E1D1B] hover:text-white disabled:opacity-50"
+                  className="flex items-center gap-1 rounded-lg border border-[#E4E4E7] px-2.5 py-1 text-[11px] font-medium hover:bg-[#18181B] hover:text-white disabled:opacity-50"
                 >
                   <FileDown className="h-3 w-3" /> PDF
                 </button>
               </div>
+              <div className="overflow-x-auto">
               <table className="w-full text-right text-xs">
-                <thead className="border-b border-[#E2DFD9] bg-[#FAF9F6] text-[#6B6760]">
+                <thead className="border-b border-[#E4E4E7] bg-[#FAFAFA] text-[#71717A]">
                   <tr>
-                    <th className="p-3">المنتج</th>
-                    <th className="p-3">الكارتونات</th>
-                    <th className="p-3">الأمتار (م²)</th>
-                    <th className="p-3">الإيراد</th>
+                    <th className="p-3 font-medium">المنتج</th>
+                    <th className="p-3 font-medium">الكارتونات</th>
+                    <th className="p-3 font-medium">الأمتار (م²)</th>
+                    <th className="p-3 font-medium">الإيراد</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#E2DFD9]">
+                <tbody className="divide-y divide-[#F4F4F5]">
                   {productPerformance.least.map((p) => (
-                    <tr key={p.sku}>
+                    <tr key={p.sku} className="hover:bg-[#FAFAFA]">
                       <td className="p-3">
-                        <p className="font-medium">{p.name}</p>
-                        <p className="font-mono text-[10px] text-[#6B6760]">{p.sku}</p>
+                        <p className="font-medium text-[#09090B]">{p.name}</p>
+                        <p className="font-mono text-[10px] text-[#71717A]">{p.sku}</p>
                       </td>
                       <td className="p-3 font-mono tabular-nums">{p.cartons}</td>
                       <td className="p-3 font-mono tabular-nums">{p.sqm.toFixed(2)}</td>
@@ -711,6 +1045,7 @@ export function AdminAccountingTab({
                   ))}
                 </tbody>
               </table>
+              </div>
             </div>
           </div>
         </div>
@@ -718,18 +1053,18 @@ export function AdminAccountingTab({
 
       {sub === 'invoices' && (
         <div className="space-y-6">
-          <div className="no-print flex flex-wrap items-center justify-between gap-3 border border-[#E2DFD9] bg-white px-4 py-3 text-xs">
-            <span className="font-medium text-[#1E1D1B]">قالب الفاتورة (PDF والمعاينة):</span>
+          <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E4E4E7] bg-white px-4 py-3 text-xs shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+            <span className="font-medium text-[#09090B]">قالب الفاتورة (PDF والمعاينة):</span>
             <div className="flex flex-wrap gap-2">
               {TEMPLATE_OPTIONS.map((tpl) => (
                 <button
                   key={tpl.id}
                   type="button"
                   onClick={() => handleTemplateChange(tpl.id)}
-                  className={`flex items-center gap-2 border px-3 py-1.5 transition ${
+                  className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 transition ${
                     pdfTemplate === tpl.id
-                      ? 'border-[#1E1D1B] bg-[#1E1D1B] font-bold text-white'
-                      : 'border-[#D4D0C8] bg-white text-[#1E1D1B] hover:bg-[#FAF9F6]'
+                      ? 'border-[#18181B] bg-[#18181B] font-bold text-white'
+                      : 'border-[#E4E4E7] bg-white text-[#18181B] hover:bg-[#F4F4F5]'
                   }`}
                 >
                   <span
@@ -1009,32 +1344,33 @@ export function AdminAccountingTab({
             );
           })()}
 
-          <div className="overflow-x-auto border border-[#E2DFD9] bg-white">
+          <div className="overflow-hidden rounded-xl border border-[#E4E4E7] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+            <div className="overflow-x-auto">
             <table className="w-full text-right text-xs">
-              <thead className="border-b border-[#E2DFD9] bg-[#FAF9F6] text-[#6B6760]">
+              <thead className="border-b border-[#E4E4E7] bg-[#FAFAFA] text-[#71717A]">
                 <tr>
-                  <th className="p-3">رقم الفاتورة</th>
-                  <th className="p-3">التاريخ</th>
-                  <th className="p-3">العميل</th>
-                  <th className="p-3">الإجمالي</th>
-                  <th className="p-3">المدفوع</th>
-                  <th className="p-3">المتبقي</th>
-                  <th className="p-3">إجراءات</th>
+                  <th className="p-3 font-medium">رقم الفاتورة</th>
+                  <th className="p-3 font-medium">التاريخ</th>
+                  <th className="p-3 font-medium">العميل</th>
+                  <th className="p-3 font-medium">الإجمالي</th>
+                  <th className="p-3 font-medium">المدفوع</th>
+                  <th className="p-3 font-medium">المتبقي</th>
+                  <th className="p-3 font-medium">إجراءات</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E2DFD9]">
+              <tbody className="divide-y divide-[#F4F4F5]">
                 {invoices.map((inv) => (
                   <React.Fragment key={inv.id}>
-                    <tr>
-                      <td className="p-3 font-mono font-medium" dir="ltr">{inv.invoiceNumber}</td>
-                      <td className="p-3 font-mono text-[11px] whitespace-nowrap text-[#6B6760]">{formatDate(inv.createdAt)}</td>
-                      <td className="p-3">{inv.customerName}</td>
+                    <tr className="hover:bg-[#FAFAFA]">
+                      <td className="p-3 font-mono font-semibold text-[#09090B]" dir="ltr">{inv.invoiceNumber}</td>
+                      <td className="p-3 font-mono text-[11px] whitespace-nowrap text-[#71717A]">{formatDate(inv.createdAt)}</td>
+                      <td className="p-3 font-medium">{inv.customerName}</td>
                       <td className="p-3 font-mono tabular-nums">{formatCurrencyAmount(inv.finalTotal, settings.currency)}</td>
-                      <td className="p-3 font-mono tabular-nums">{formatCurrencyAmount(inv.paidAmount, settings.currency)}</td>
-                      <td className="p-3 font-mono tabular-nums text-red-700">{formatCurrencyAmount(inv.remainingAmount, settings.currency)}</td>
+                      <td className="p-3 font-mono tabular-nums text-emerald-700">{formatCurrencyAmount(inv.paidAmount, settings.currency)}</td>
+                      <td className="p-3 font-mono tabular-nums text-rose-700">{formatCurrencyAmount(inv.remainingAmount, settings.currency)}</td>
                       <td className="p-3">
                         <div className="flex flex-wrap gap-1.5">
-                          <button type="button" onClick={() => setPreviewInvoice(inv)} className="border border-[#D4D0C8] px-3 py-1 hover:bg-[#FAF9F6]">
+                          <button type="button" onClick={() => setPreviewInvoice(inv)} className="rounded-lg border border-[#E4E4E7] bg-white px-3 py-1 hover:bg-[#F4F4F5]">
                             عرض وطباعة
                           </button>
                           <button
@@ -1048,7 +1384,7 @@ export function AdminAccountingTab({
                                 setExportingPdf(false);
                               }
                             }}
-                            className="flex items-center gap-1 border border-[#1E1D1B] px-2.5 py-1 hover:bg-[#1E1D1B] hover:text-white disabled:opacity-50"
+                            className="flex items-center gap-1 rounded-lg border border-[#E4E4E7] bg-white px-2.5 py-1 hover:bg-[#18181B] hover:text-white disabled:opacity-50"
                           >
                             <FileDown className="h-3 w-3" /> PDF
                           </button>
@@ -1059,7 +1395,7 @@ export function AdminAccountingTab({
                                 setSettleInvId(settleInvId === inv.id ? null : inv.id);
                                 setSettleInvAmount(inv.remainingAmount);
                               }}
-                              className="border border-[#1E1D1B] px-3 py-1 font-medium hover:bg-[#1E1D1B] hover:text-white"
+                              className="rounded-lg bg-[#18181B] px-3 py-1 font-medium text-white hover:bg-[#27272A]"
                             >
                               تحصيل دفعة
                             </button>
@@ -1068,7 +1404,7 @@ export function AdminAccountingTab({
                       </td>
                     </tr>
                     {settleInvId === inv.id && (
-                      <tr className="bg-[#FAF9F6]">
+                      <tr className="bg-[#FAFAFA]">
                         <td colSpan={7} className="p-3">
                           <div className="flex flex-wrap items-center gap-2">
                             <span>مبلغ التحصيل للفاتورة <strong className="font-mono" dir="ltr">{inv.invoiceNumber}</strong>:</span>
@@ -1079,7 +1415,7 @@ export function AdminAccountingTab({
                               placeholder="مبلغ التحصيل"
                               value={numInputValue(settleInvAmount)}
                               onChange={(e) => setSettleInvAmount(Math.max(0, parseNumInput(e.target.value)))}
-                              className="w-36 border border-[#D4D0C8] bg-white px-2.5 py-1.5 font-mono text-xs"
+                              className="w-36 rounded-lg border border-[#E4E4E7] bg-white px-2.5 py-1.5 font-mono text-xs focus:border-[#18181B] focus:outline-none"
                             />
                             <button
                               type="button"
@@ -1102,7 +1438,7 @@ export function AdminAccountingTab({
                                   onNotify(err instanceof Error ? err.message : 'تعذر تسجيل الدفعة.');
                                 }
                               }}
-                              className="bg-[#1E1D1B] px-4 py-1.5 text-xs text-white"
+                              className="rounded-lg bg-emerald-700 px-4 py-1.5 text-xs font-medium text-white hover:bg-emerald-800"
                             >
                               تأكيد التحصيل
                             </button>
@@ -1114,6 +1450,7 @@ export function AdminAccountingTab({
                 ))}
               </tbody>
             </table>
+            </div>
           </div>
         </div>
       )}
@@ -1121,26 +1458,26 @@ export function AdminAccountingTab({
       {sub === 'suppliers' && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           <div className="space-y-5 lg:col-span-5">
-            <form onSubmit={handleAddSupplier} className="space-y-3 border border-[#E2DFD9] bg-white p-5">
-              <h3 className="text-sm font-semibold">إضافة مورد</h3>
-              <input required placeholder="اسم المورد" value={supName} onChange={(e) => setSupName(e.target.value)} className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
-              <input placeholder="اسم الشركة / المصنع" value={supCompany} onChange={(e) => setSupCompany(e.target.value)} className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
+            <form onSubmit={handleAddSupplier} className="space-y-3 rounded-xl border border-[#E4E4E7] bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+              <h3 className="text-sm font-semibold text-[#09090B]">إضافة مورد</h3>
+              <input required placeholder="اسم المورد" value={supName} onChange={(e) => setSupName(e.target.value)} className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none" />
+              <input placeholder="اسم الشركة / المصنع" value={supCompany} onChange={(e) => setSupCompany(e.target.value)} className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none" />
               <div className="grid grid-cols-2 gap-2">
-                <input required placeholder="الهاتف" value={supPhone} onChange={(e) => setSupPhone(e.target.value)} dir="ltr" className="border border-[#D4D0C8] px-3 py-2 text-sm" />
-                <input placeholder="البلد" value={supCountry} onChange={(e) => setSupCountry(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm" />
+                <input required placeholder="الهاتف" value={supPhone} onChange={(e) => setSupPhone(e.target.value)} dir="ltr" className="rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none" />
+                <input placeholder="البلد" value={supCountry} onChange={(e) => setSupCountry(e.target.value)} className="rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none" />
               </div>
-              <button type="submit" className="w-full bg-[#1E1D1B] py-2 text-sm text-white">حفظ المورد</button>
+              <button type="submit" className="w-full rounded-lg bg-[#18181B] py-2 text-sm font-medium text-white hover:bg-[#27272A]">حفظ المورد</button>
             </form>
 
-            <form onSubmit={handleAddPurchase} className="space-y-3 border border-[#E2DFD9] bg-white p-5">
-              <h3 className="text-sm font-semibold">تسجيل عملية شراء (تُضاف تلقائياً للمخزون)</h3>
-              <select value={purSupId || suppliers[0]?.id || ''} onChange={(e) => setPurSupId(e.target.value)} className="w-full border border-[#D4D0C8] px-3 py-2 text-sm">
+            <form onSubmit={handleAddPurchase} className="space-y-3 rounded-xl border border-[#E4E4E7] bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+              <h3 className="text-sm font-semibold text-[#09090B]">تسجيل عملية شراء (تُضاف تلقائياً للمخزون)</h3>
+              <select value={purSupId || suppliers[0]?.id || ''} onChange={(e) => setPurSupId(e.target.value)} className="w-full rounded-lg border border-[#E4E4E7] bg-white px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none">
                 {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
               </select>
-              <select value={purProdId || products[0]?.id || ''} onChange={(e) => setPurProdId(e.target.value)} className="w-full border border-[#D4D0C8] px-3 py-2 text-sm">
+              <select value={purProdId || products[0]?.id || ''} onChange={(e) => setPurProdId(e.target.value)} className="w-full rounded-lg border border-[#E4E4E7] bg-white px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none">
                 {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
               </select>
-              <select value={purWhId || warehouses[0]?.id || 'main_warehouse'} onChange={(e) => setPurWhId(e.target.value)} className="w-full border border-[#D4D0C8] px-3 py-2 text-sm">
+              <select value={purWhId || warehouses[0]?.id || 'main_warehouse'} onChange={(e) => setPurWhId(e.target.value)} className="w-full rounded-lg border border-[#E4E4E7] bg-white px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none">
                 {warehouses.length === 0 ? (
                   <option value="main_warehouse">المستودع الرئيسي</option>
                 ) : (
@@ -1148,31 +1485,31 @@ export function AdminAccountingTab({
                 )}
               </select>
               <div className="grid grid-cols-2 gap-2">
-                <input required type="number" min={1} placeholder="عدد الكارتونات" value={numInputValue(purCartons)} onChange={(e) => setPurCartons(parseNumInput(e.target.value))} className="border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
-                <input required type="number" min={0} placeholder="تكلفة الكارتون (IQD)" value={numInputValue(purUnitCost)} onChange={(e) => setPurUnitCost(parseNumInput(e.target.value))} className="border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
-                <input type="number" min={0} placeholder="تكلفة النقل (اختياري)" value={numInputValue(purTransport)} onChange={(e) => setPurTransport(parseNumInput(e.target.value))} className="border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
-                <input type="number" min={0} placeholder="المدفوع (اتركه للآجل)" value={numInputValue(purPaid)} onChange={(e) => setPurPaid(parseNumInput(e.target.value))} className="border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
+                <input required type="number" min={1} placeholder="عدد الكارتونات" value={numInputValue(purCartons)} onChange={(e) => setPurCartons(parseNumInput(e.target.value))} className="rounded-lg border border-[#E4E4E7] px-3 py-2 font-mono text-sm focus:border-[#18181B] focus:outline-none" />
+                <input required type="number" min={0} placeholder="تكلفة الكارتون (IQD)" value={numInputValue(purUnitCost)} onChange={(e) => setPurUnitCost(parseNumInput(e.target.value))} className="rounded-lg border border-[#E4E4E7] px-3 py-2 font-mono text-sm focus:border-[#18181B] focus:outline-none" />
+                <input type="number" min={0} placeholder="تكلفة النقل (اختياري)" value={numInputValue(purTransport)} onChange={(e) => setPurTransport(parseNumInput(e.target.value))} className="rounded-lg border border-[#E4E4E7] px-3 py-2 font-mono text-sm focus:border-[#18181B] focus:outline-none" />
+                <input type="number" min={0} placeholder="المدفوع (اتركه للآجل)" value={numInputValue(purPaid)} onChange={(e) => setPurPaid(parseNumInput(e.target.value))} className="rounded-lg border border-[#E4E4E7] px-3 py-2 font-mono text-sm focus:border-[#18181B] focus:outline-none" />
               </div>
-              <button type="submit" disabled={suppliers.length === 0 || products.length === 0} className="w-full border border-[#1E1D1B] py-2 text-sm font-medium hover:bg-[#1E1D1B] hover:text-white disabled:opacity-40">
+              <button type="submit" disabled={suppliers.length === 0 || products.length === 0} className="w-full rounded-lg border border-[#18181B] py-2 text-sm font-medium text-[#18181B] hover:bg-[#18181B] hover:text-white disabled:opacity-40">
                 تسجيل الشراء وإدخال المخزون
               </button>
             </form>
           </div>
 
           <div className="space-y-4 lg:col-span-7">
-            <div className="border border-[#E2DFD9] bg-white">
-              <div className="border-b border-[#E2DFD9] px-4 py-3 text-sm font-semibold">أرصدة الموردين وتسديد الديون</div>
+            <div className="overflow-hidden rounded-xl border border-[#E4E4E7] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+              <div className="border-b border-[#E4E4E7] px-4 py-3 text-sm font-semibold text-[#09090B]">أرصدة الموردين وتسديد الديون</div>
               <table className="w-full text-right text-xs">
-                <tbody className="divide-y divide-[#E2DFD9]">
+                <tbody className="divide-y divide-[#F4F4F5]">
                   {suppliers.map((s) => (
                     <React.Fragment key={s.id}>
-                      <tr>
+                      <tr className="hover:bg-[#FAFAFA]">
                         <td className="p-3 font-medium">
                           {s.name} ({s.country})
-                          {s.company && <p className="text-[11px] text-[#6B6760]">{s.company}</p>}
+                          {s.company && <p className="text-[11px] text-[#71717A]">{s.company}</p>}
                         </td>
                         <td className="p-3 font-mono" dir="ltr">{s.phone}</td>
-                        <td className="p-3 font-mono font-semibold text-red-700">دين: {formatIQD(s.balanceDue)}</td>
+                        <td className="p-3 font-mono font-semibold text-rose-700">دين: {formatIQD(s.balanceDue)}</td>
                         <td className="p-3">
                           {s.balanceDue > 0 && (
                             <button
@@ -1181,7 +1518,7 @@ export function AdminAccountingTab({
                                 setSettleSupId(settleSupId === s.id ? null : s.id);
                                 setSettleAmount(s.balanceDue);
                               }}
-                              className="border border-[#1E1D1B] px-2.5 py-1 text-[11px] hover:bg-[#1E1D1B] hover:text-white"
+                              className="rounded-lg border border-[#E4E4E7] px-2.5 py-1 text-[11px] font-medium hover:bg-[#18181B] hover:text-white"
                             >
                               تسديد دفعة
                             </button>
@@ -1189,7 +1526,7 @@ export function AdminAccountingTab({
                         </td>
                       </tr>
                       {settleSupId === s.id && (
-                        <tr className="bg-[#FAF9F6]">
+                        <tr className="bg-[#FAFAFA]">
                           <td colSpan={4} className="p-3">
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="text-xs">مبلغ التسديد للمورد {s.name}:</span>
@@ -1199,12 +1536,12 @@ export function AdminAccountingTab({
                                 placeholder="مبلغ التسديد"
                                 value={numInputValue(settleAmount)}
                                 onChange={(e) => setSettleAmount(parseNumInput(e.target.value))}
-                                className="w-40 border border-[#D4D0C8] bg-white px-2.5 py-1.5 font-mono text-xs"
+                                className="w-40 rounded-lg border border-[#E4E4E7] bg-white px-2.5 py-1.5 font-mono text-xs focus:border-[#18181B] focus:outline-none"
                               />
                               <button
                                 type="button"
                                 onClick={() => handleSettleDebt(s)}
-                                className="bg-[#1E1D1B] px-4 py-1.5 text-xs text-white"
+                                className="rounded-lg bg-[#18181B] px-4 py-1.5 text-xs font-medium text-white hover:bg-[#27272A]"
                               >
                                 تأكيد التسديد
                               </button>
@@ -1218,32 +1555,34 @@ export function AdminAccountingTab({
               </table>
             </div>
 
-            <div className="overflow-x-auto border border-[#E2DFD9] bg-white">
-              <div className="border-b border-[#E2DFD9] px-4 py-3 text-sm font-semibold">سجل المشتريات</div>
+            <div className="overflow-hidden rounded-xl border border-[#E4E4E7] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+              <div className="border-b border-[#E4E4E7] px-4 py-3 text-sm font-semibold text-[#09090B]">سجل المشتريات</div>
+              <div className="overflow-x-auto">
               <table className="w-full text-right text-xs">
-                <thead className="border-b border-[#E2DFD9] bg-[#FAF9F6] text-[#6B6760]">
+                <thead className="border-b border-[#E4E4E7] bg-[#FAFAFA] text-[#71717A]">
                   <tr>
-                    <th className="p-3">التاريخ</th>
-                    <th className="p-3">المنتج</th>
-                    <th className="p-3">المورد</th>
-                    <th className="p-3">الكارتونات</th>
-                    <th className="p-3">الإجمالي</th>
-                    <th className="p-3">المتبقي</th>
+                    <th className="p-3 font-medium">التاريخ</th>
+                    <th className="p-3 font-medium">المنتج</th>
+                    <th className="p-3 font-medium">المورد</th>
+                    <th className="p-3 font-medium">الكارتونات</th>
+                    <th className="p-3 font-medium">الإجمالي</th>
+                    <th className="p-3 font-medium">المتبقي</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#E2DFD9]">
+                <tbody className="divide-y divide-[#F4F4F5]">
                   {purchases.map((p) => (
-                    <tr key={p.id}>
-                      <td className="p-3 font-mono text-[11px] whitespace-nowrap text-[#6B6760]">{formatDate(p.createdAt)}</td>
+                    <tr key={p.id} className="hover:bg-[#FAFAFA]">
+                      <td className="p-3 font-mono text-[11px] whitespace-nowrap text-[#71717A]">{formatDate(p.createdAt)}</td>
                       <td className="p-3">{p.productName}</td>
                       <td className="p-3">{p.supplierName}</td>
                       <td className="p-3 font-mono">{p.cartons} ك</td>
                       <td className="p-3 font-mono">{formatIQD(p.totalCost)}</td>
-                      <td className="p-3 font-mono text-red-700">{formatIQD(p.remainingAmount)}</td>
+                      <td className="p-3 font-mono text-rose-700">{formatIQD(p.remainingAmount)}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
+              </div>
             </div>
           </div>
         </div>
@@ -1251,20 +1590,20 @@ export function AdminAccountingTab({
 
       {sub === 'expenses' && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          <form onSubmit={handleAddExpense} className="space-y-3 border border-[#E2DFD9] bg-white p-5 lg:col-span-4">
-            <h3 className="text-sm font-semibold">تسجيل مصروف تشغيلي</h3>
-            <select value={expCat} onChange={(e) => setExpCat(e.target.value as ExpenseCategory)} className="w-full border border-[#D4D0C8] px-3 py-2 text-sm">
+          <form onSubmit={handleAddExpense} className="space-y-3 rounded-xl border border-[#E4E4E7] bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] lg:col-span-4">
+            <h3 className="text-sm font-semibold text-[#09090B]">تسجيل مصروف تشغيلي</h3>
+            <select value={expCat} onChange={(e) => setExpCat(e.target.value as ExpenseCategory)} className="w-full rounded-lg border border-[#E4E4E7] bg-white px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none">
               {Object.entries(EXPENSE_CATEGORY_LABELS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
             </select>
-            <input required placeholder="بيان المصروف" value={expTitle} onChange={(e) => setExpTitle(e.target.value)} className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
-            <input required type="number" min={0} placeholder="المبلغ (IQD)" value={numInputValue(expAmount)} onChange={(e) => setExpAmount(parseNumInput(e.target.value))} className="w-full border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
-            <textarea rows={2} placeholder="ملاحظة" value={expNote} onChange={(e) => setExpNote(e.target.value)} className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
-            <button type="submit" className="w-full bg-[#1E1D1B] py-2 text-sm text-white">حفظ المصروف</button>
+            <input required placeholder="بيان المصروف" value={expTitle} onChange={(e) => setExpTitle(e.target.value)} className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none" />
+            <input required type="number" min={0} placeholder="المبلغ (IQD)" value={numInputValue(expAmount)} onChange={(e) => setExpAmount(parseNumInput(e.target.value))} className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 font-mono text-sm focus:border-[#18181B] focus:outline-none" />
+            <textarea rows={2} placeholder="ملاحظة" value={expNote} onChange={(e) => setExpNote(e.target.value)} className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none" />
+            <button type="submit" className="w-full rounded-lg bg-[#18181B] py-2 text-sm font-medium text-white hover:bg-[#27272A]">حفظ المصروف</button>
           </form>
 
-          <div className="overflow-x-auto border border-[#E2DFD9] bg-white lg:col-span-8">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2DFD9] px-4 py-3">
-              <span className="text-sm font-semibold">سجل المصروفات ({expenses.length})</span>
+          <div className="overflow-hidden rounded-xl border border-[#E4E4E7] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)] lg:col-span-8">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E4E7] px-4 py-3">
+              <span className="text-sm font-semibold text-[#09090B]">سجل المصروفات ({expenses.length})</span>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
@@ -1299,7 +1638,7 @@ export function AdminAccountingTab({
                       setExportingPdf(false);
                     }
                   }}
-                  className="flex items-center gap-1 border border-[#1E1D1B] bg-[#1E1D1B] px-3 py-1 text-xs text-white disabled:opacity-50"
+                  className="flex items-center gap-1 rounded-lg bg-[#18181B] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#27272A] disabled:opacity-50"
                 >
                   <FileDown className="h-3.5 w-3.5" />
                   {exportingPdf ? 'جارٍ التصدير...' : 'تصدير PDF'}
@@ -1319,35 +1658,37 @@ export function AdminAccountingTab({
                       ])
                     )
                   }
-                  className="border border-[#D4D0C8] px-3 py-1 text-xs"
+                  className="rounded-lg border border-[#E4E4E7] bg-white px-3 py-1.5 text-xs font-medium text-[#3F3F46] hover:bg-[#F4F4F5]"
                 >
                   تصدير CSV
                 </button>
               </div>
             </div>
+            <div className="overflow-x-auto">
             <table className="w-full text-right text-xs">
-              <thead className="border-b border-[#E2DFD9] bg-[#FAF9F6] text-[#6B6760]">
+              <thead className="border-b border-[#E4E4E7] bg-[#FAFAFA] text-[#71717A]">
                 <tr>
-                  <th className="p-3">التاريخ</th>
-                  <th className="p-3">الفئة</th>
-                  <th className="p-3">البيان</th>
-                  <th className="p-3">المبلغ</th>
+                  <th className="p-3 font-medium">التاريخ</th>
+                  <th className="p-3 font-medium">الفئة</th>
+                  <th className="p-3 font-medium">البيان</th>
+                  <th className="p-3 font-medium">المبلغ</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E2DFD9]">
+              <tbody className="divide-y divide-[#F4F4F5]">
                 {expenses.map((e) => (
-                  <tr key={e.id}>
-                    <td className="p-3 font-mono text-[11px] whitespace-nowrap text-[#6B6760]">{formatDate(e.createdAt)}</td>
+                  <tr key={e.id} className="hover:bg-[#FAFAFA]">
+                    <td className="p-3 font-mono text-[11px] whitespace-nowrap text-[#71717A]">{formatDate(e.createdAt)}</td>
                     <td className="p-3">{EXPENSE_CATEGORY_LABELS[e.category]}</td>
-                    <td className="p-3 font-medium">
+                    <td className="p-3 font-medium text-[#09090B]">
                       {e.title}
-                      {e.note && <p className="text-[11px] font-normal text-[#6B6760]">{e.note}</p>}
+                      {e.note && <p className="text-[11px] font-normal text-[#71717A]">{e.note}</p>}
                     </td>
                     <td className="p-3 font-mono tabular-nums">{formatIQD(e.amount)}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
+            </div>
           </div>
         </div>
       )}

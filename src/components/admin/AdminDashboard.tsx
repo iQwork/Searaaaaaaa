@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   collection,
   getCountFromServer,
@@ -8,7 +8,35 @@ import {
   query,
   where,
 } from 'firebase/firestore';
-import { LogOut, RefreshCw, ScanLine } from 'lucide-react';
+import {
+  Activity,
+  ArrowLeft,
+  Building2,
+  CreditCard,
+  LayoutDashboard,
+  LogOut,
+  Megaphone,
+  Menu,
+  Package,
+  RefreshCw,
+  ScanLine,
+  Settings,
+  ShoppingCart,
+  TrendingUp,
+  Users,
+  Warehouse,
+  X,
+} from 'lucide-react';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import { db } from '../../firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { useStore } from '../../contexts/StoreContext';
@@ -31,7 +59,11 @@ import type {
   SupplierRecord,
   WarehouseRecord,
 } from '../../types/commerce';
-import { formatCurrencyAmount } from '../../utils/ceramic';
+import {
+  formatCurrencyAmount,
+  formatDateTime,
+  ORDER_STATUS_LABELS,
+} from '../../utils/ceramic';
 import { AdminCatalogTab } from './AdminCatalogTab';
 import { AdminOrdersTab } from './AdminOrdersTab';
 import { AdminInventoryTab } from './AdminInventoryTab';
@@ -56,17 +88,77 @@ type AdminSection =
   | 'audit'
   | 'settings';
 
+interface NavGroup {
+  title: string;
+  items: {
+    id: AdminSection;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }[];
+}
+
+const NAV_GROUPS: NavGroup[] = [
+  {
+    title: 'نظرة عامة',
+    items: [
+      { id: 'overview', label: 'لوحة المؤشرات', icon: LayoutDashboard },
+    ],
+  },
+  {
+    title: 'المبيعات والعملاء',
+    items: [
+      { id: 'orders', label: 'الطلبات والمبيعات', icon: ShoppingCart },
+      { id: 'customers', label: 'سجل العملاء', icon: Users },
+      { id: 'branches', label: 'الفروع والتتبع', icon: Building2 },
+    ],
+  },
+  {
+    title: 'الكتالوج والمخزون',
+    items: [
+      { id: 'catalog', label: 'المنتجات والأقسام', icon: Package },
+      { id: 'inventory', label: 'المخزون والتدقيق', icon: Warehouse },
+    ],
+  },
+  {
+    title: 'المالية والنظام',
+    items: [
+      { id: 'accounting', label: 'المحاسبة والأقساط', icon: CreditCard },
+      { id: 'ads', label: 'الإعلانات والخصومات', icon: Megaphone },
+      { id: 'audit', label: 'سجل العمليات', icon: Activity },
+      { id: 'settings', label: 'إعدادات المتجر', icon: Settings },
+    ],
+  },
+];
+
+const STATUS_BADGE_CLASS: Record<string, string> = {
+  pending: 'bg-amber-50 text-amber-800 border-amber-200',
+  under_review: 'bg-sky-50 text-sky-800 border-sky-200',
+  approved: 'bg-blue-50 text-blue-800 border-blue-200',
+  confirmed: 'bg-indigo-50 text-indigo-800 border-indigo-200',
+  preparing: 'bg-violet-50 text-violet-800 border-violet-200',
+  ready: 'bg-cyan-50 text-cyan-800 border-cyan-200',
+  shipped: 'bg-teal-50 text-teal-800 border-teal-200',
+  delivered: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+  rejected: 'bg-rose-50 text-rose-800 border-rose-200',
+  cancelled: 'bg-zinc-100 text-zinc-700 border-zinc-200',
+};
+
+const CHART_COLORS = ['#18181B', '#3F3F46', '#71717A', '#A1A1AA', '#D4D4D8'];
+
 export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => void }) {
-  const { user, role, permissions, signInWithEmail, logout } = useAuth();
+  const { user, role, permissions, signInWithEmail, sendPasswordReset, logout } = useAuth();
   const { settings, categories, products, pricingMap, refreshCatalog } = useStore();
 
   const [section, setSection] = useState<AdminSection>('overview');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [notice, setNotice] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loginErr, setLoginErr] = useState('');
-  const [resetMsg, setResetMsg] = useState('');
+  const [resetMsg, setResetMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [resetBusy, setResetBusy] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
 
   const [costsMap, setCostsMap] = useState<Record<string, ProductCostRecord>>({});
   const [branches, setBranches] = useState<BranchRecord[]>([]);
@@ -90,7 +182,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
   const isAuthorized = role === 'root_owner' || role === 'main_admin';
   const actorRole: 'root_owner' | 'main_admin' = role === 'root_owner' ? 'root_owner' : 'main_admin';
 
-  // Fetch only the collections required for a specific admin section (cuts Firestore reads by ~80%+)
+  // Fetch only the collections required for a specific admin section (minimal Firestore reads)
   const loadSectionData = useCallback(
     async (target: AdminSection, force = false) => {
       if (!isAuthorized) return;
@@ -98,8 +190,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
 
       try {
         if (target === 'overview') {
-          // Revenue summary only needs recent financial transactions (orders/inventory/branches are already live!)
-          const txSnap = await getDocs(query(collection(db, 'financialTransactions'), limit(100)));
+          const txSnap = await getDocs(query(collection(db, 'financialTransactions'), limit(120)));
           setTransactions(txSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FinancialTxRecord, 'id'>) })));
         }
 
@@ -127,15 +218,28 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
         }
 
         if (target === 'inventory') {
-          const [wSnap, mSnap] = await Promise.all([
-            getDocs(query(collection(db, 'warehouses'), limit(20))),
-            getDocs(query(collection(db, 'inventoryMovements'), limit(120))),
-          ]);
-          setWarehouses(wSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WarehouseRecord, 'id'>) })));
-          const movList = mSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InventoryMovementRecord, 'id'>) }));
-          movList.sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0));
-          setMovements(movList);
-          loadedTabsRef.current.add('warehouses');
+          const tasks: Promise<void>[] = [
+            getDocs(query(collection(db, 'warehouses'), limit(20))).then((wSnap) => {
+              setWarehouses(wSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WarehouseRecord, 'id'>) })));
+              loadedTabsRef.current.add('warehouses');
+            }),
+            getDocs(query(collection(db, 'inventoryMovements'), limit(200))).then((mSnap) => {
+              const movList = mSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InventoryMovementRecord, 'id'>) }));
+              movList.sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0));
+              setMovements(movList);
+            }),
+          ];
+          if (force || !loadedTabsRef.current.has('costs')) {
+            tasks.push(
+              getDocs(query(collection(db, 'productCosts'), limit(150))).then((snap) => {
+                const cm: Record<string, ProductCostRecord> = {};
+                for (const d of snap.docs) cm[d.id] = d.data() as ProductCostRecord;
+                setCostsMap(cm);
+                loadedTabsRef.current.add('costs');
+              })
+            );
+          }
+          await Promise.all(tasks);
         }
 
         if (target === 'accounting') {
@@ -167,7 +271,6 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
               setBranchPricingMap({});
             }
           }
-          // Count branch visits server-side (1 read per 1,000 docs instead of downloading 500 docs!)
           if (branches.length > 0) {
             const vc: Record<string, number> = {};
             await Promise.all(
@@ -219,14 +322,12 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
     void loadSectionData(section);
   }, [section, loadSectionData]);
 
-  // Also ensure warehouses/costs load when scanner opens directly from overview
   useEffect(() => {
     if (scannerOpen && !loadedTabsRef.current.has('warehouses')) {
       void loadSectionData('catalog');
     }
   }, [scannerOpen, loadSectionData]);
 
-  // Fetch server-side branch visit counts once branches resolve on the branches tab
   const visitsFetchedForRef = useRef('');
   useEffect(() => {
     if (!isAuthorized || section !== 'branches' || branches.length === 0) return;
@@ -275,9 +376,11 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
       () => {}
     );
     const unsubInvoices = onSnapshot(
-      query(collection(db, 'invoices'), limit(60)),
+      query(collection(db, 'invoices'), limit(80)),
       (snap) => {
-        setInvoices(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InvoiceRecord, 'id'>) })));
+        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InvoiceRecord, 'id'>) }));
+        list.sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0));
+        setInvoices(list);
       },
       () => {}
     );
@@ -297,24 +400,89 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
   }, [isAuthorized]);
 
   const handleRefreshAll = async () => {
-    await Promise.all([refreshCatalog(), loadSectionData(section, true)]);
+    setRefreshing(true);
+    try {
+      await Promise.all([refreshCatalog(), loadSectionData(section, true)]);
+    } finally {
+      setRefreshing(false);
+    }
   };
 
+  // Derived analytics strictly from already-loaded state (ZERO extra Firestore reads)
+  const analytics = useMemo(() => {
+    const collectedRevenue = transactions
+      .filter((t) => t.type === 'sale_revenue' || t.type === 'customer_payment')
+      .reduce((s, t) => s + t.amount, 0);
+    const totalOutflow = transactions
+      .filter((t) => t.direction === 'out')
+      .reduce((s, t) => s + t.amount, 0);
+    const receivables = invoices.reduce((s, inv) => s + Math.max(0, Number(inv.remainingAmount || 0)), 0);
+    const openInvoicesCount = invoices.filter((inv) => Number(inv.remainingAmount || 0) > 0).length;
+    const totalCartons = inventory.reduce((s, i) => s + Number(i.cartonsAvailable || 0), 0);
+    const totalSqm = inventory.reduce((s, i) => s + Number(i.totalSqmAvailable || 0), 0);
+    const lowStockThreshold = settings.lowStockThreshold ?? 20;
+    const lowStockCount = inventory.filter((i) => i.cartonsAvailable <= lowStockThreshold).length;
+    const pendingOrders = orders.filter((o) => o.status === 'pending' || o.status === 'under_review').length;
+
+    const statusCounts = new Map<string, number>();
+    for (const o of orders) {
+      statusCounts.set(o.status, (statusCounts.get(o.status) || 0) + 1);
+    }
+    const orderStatusChart = Array.from(statusCounts.entries())
+      .map(([status, count]) => ({
+        status,
+        label: ORDER_STATUS_LABELS[status as keyof typeof ORDER_STATUS_LABELS]?.split(' — ')[0] || status,
+        count,
+      }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 6);
+
+    const cashFlowChart = [
+      { name: 'المبيعات المحصلة', value: Math.round(collectedRevenue) },
+      { name: 'الذمم / الأقساط', value: Math.round(receivables) },
+      { name: 'المصروفات والتكاليف', value: Math.round(totalOutflow) },
+      { name: 'صافي التدفق', value: Math.max(0, Math.round(collectedRevenue - totalOutflow)) },
+    ];
+
+    return {
+      collectedRevenue,
+      totalOutflow,
+      receivables,
+      openInvoicesCount,
+      totalCartons,
+      totalSqm,
+      lowStockCount,
+      pendingOrders,
+      orderStatusChart,
+      cashFlowChart,
+    };
+  }, [transactions, invoices, inventory, orders, settings.lowStockThreshold]);
+
+  // Studio Admin inspired Login Screen — STRICTLY 2 fields only (email + password)
   if (!user || !isAuthorized) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#F7F6F3] px-4">
-        <div className="w-full max-w-md border border-[#E2DFD9] bg-white p-8">
-          <h1 className="font-display text-3xl font-bold text-[#171717]">لوحة إدارة المعرض</h1>
-          <p className="mt-2 text-xs text-[#6B6760]">
-            دخول مخصص لمدير المعرض المصرح له من قِبل الإدارة العليا.
-          </p>
+      <div className="flex min-h-screen items-center justify-center bg-[#FAFAFA] px-4 text-[#09090B]">
+        <div className="w-full max-w-[400px] rounded-2xl border border-[#E4E4E7] bg-white p-8 shadow-[0_1px_3px_rgba(0,0,0,0.04)]">
+          <div className="mb-6 flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#18181B] text-white">
+              <LayoutDashboard className="h-5 w-5" />
+            </div>
+            <div>
+              <h1 className="text-lg font-bold tracking-tight text-[#09090B]">لوحة إدارة المعرض</h1>
+              <p className="text-xs text-[#71717A]">{settings.storeName}</p>
+            </div>
+          </div>
 
           {user && !isAuthorized ? (
-            <div className="mt-6 space-y-4">
-              <p className="bg-[#ECEAE4] p-3 text-xs text-[#4A4741]">
+            <div className="space-y-4">
+              <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-relaxed text-amber-900">
                 الحساب الحالي ({user.email}) غير مصرح له بالدخول إلى لوحة الإدارة.
-              </p>
-              <button type="button" onClick={() => logout()} className="w-full bg-[#1E1D1B] py-2.5 text-sm text-white">
+              </div>
+              <button
+                type="button"
+                onClick={() => logout()}
+                className="h-10 w-full rounded-lg bg-[#18181B] text-sm font-medium text-white transition hover:bg-[#27272A]"
+              >
                 تسجيل الخروج
               </button>
             </div>
@@ -323,44 +491,99 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
               onSubmit={async (e) => {
                 e.preventDefault();
                 setLoginErr('');
-                setResetMsg('');
                 try {
                   await signInWithEmail(email, password);
                 } catch {
                   setLoginErr('بيانات الدخول غير صحيحة.');
                 }
               }}
-              className="mt-6 space-y-3"
+              className="space-y-4"
             >
-              <input
-                type="email"
-                required
-                placeholder="البريد الإلكتروني"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                dir="ltr"
-                className="w-full border border-[#D4D0C8] px-3 py-2.5 text-sm"
-              />
-              <input
-                type="password"
-                required
-                placeholder="كلمة المرور"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                dir="ltr"
-                className="w-full border border-[#D4D0C8] px-3 py-2.5 text-sm"
-              />
-              {loginErr && <p className="text-xs text-red-700">{loginErr}</p>}
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-[#3F3F46]">البريد الإلكتروني</label>
+                <input
+                  type="email"
+                  required
+                  placeholder="name@example.com"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  dir="ltr"
+                  className="h-10 w-full rounded-lg border border-[#E4E4E7] bg-white px-3 text-sm text-[#09090B] placeholder-[#A1A1AA] transition focus:border-[#18181B] focus:outline-none focus:ring-2 focus:ring-[#18181B]/10"
+                />
+              </div>
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-[#3F3F46]">كلمة المرور</label>
+                <input
+                  type="password"
+                  required
+                  placeholder="••••••••"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  dir="ltr"
+                  className="h-10 w-full rounded-lg border border-[#E4E4E7] bg-white px-3 text-sm text-[#09090B] placeholder-[#A1A1AA] transition focus:border-[#18181B] focus:outline-none focus:ring-2 focus:ring-[#18181B]/10"
+                />
+              </div>
+              {loginErr && (
+                <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                  {loginErr}
+                </p>
+              )}
+              {resetMsg && (
+                <p
+                  className={`rounded-lg border px-3 py-2 text-xs ${
+                    resetMsg.type === 'ok'
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                      : 'border-red-200 bg-red-50 text-red-700'
+                  }`}
+                >
+                  {resetMsg.text}
+                </p>
+              )}
               <button
                 type="submit"
-                className="w-full bg-[#1E1D1B] py-2.5 text-sm font-medium text-white hover:bg-[#35332E]"
+                className="h-10 w-full rounded-lg bg-[#18181B] text-sm font-medium text-white transition hover:bg-[#27272A]"
               >
-                دخول
+                تسجيل الدخول
+              </button>
+              <button
+                type="button"
+                disabled={resetBusy}
+                onClick={async () => {
+                  const target = email.trim();
+                  if (!target) {
+                    setResetMsg({ type: 'err', text: 'اكتب بريدك الإلكتروني في الحقل أعلاه ثم اضغط إعادة التعيين.' });
+                    return;
+                  }
+                  setResetBusy(true);
+                  setResetMsg(null);
+                  try {
+                    await sendPasswordReset(target);
+                    setResetMsg({
+                      type: 'ok',
+                      text: `تم إرسال رابط إعادة تعيين كلمة المرور إلى: ${target}. تفقد صندوق الوارد والرسائل غير المرغوب فيها.`,
+                    });
+                  } catch {
+                    setResetMsg({
+                      type: 'err',
+                      text: 'تعذر إرسال الرابط. تأكد من تفعيل Email/Password ووجود البريد في Firebase Authentication.',
+                    });
+                  } finally {
+                    setResetBusy(false);
+                  }
+                }}
+                className="block w-full pt-1 text-center text-[11px] text-[#71717A] underline-offset-4 hover:text-[#18181B] hover:underline disabled:opacity-50"
+              >
+                {resetBusy ? 'جارٍ الإرسال...' : 'نسيت كلمة المرور؟ إرسال رابط إعادة التعيين'}
               </button>
             </form>
           )}
 
-          <button type="button" onClick={() => onNavigate('/')} className="mt-6 block w-full text-center text-xs text-[#6B6760] hover:text-[#171717]">
+          <button
+            type="button"
+            onClick={() => onNavigate('/')}
+            className="mt-6 flex w-full items-center justify-center gap-1.5 text-xs text-[#71717A] transition hover:text-[#09090B]"
+          >
+            <ArrowLeft className="h-3.5 w-3.5 rotate-180" />
             العودة إلى المتجر الرئيسي
           </button>
         </div>
@@ -368,94 +591,196 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
     );
   }
 
-  const navItems: { id: AdminSection; label: string }[] = [
-    { id: 'overview', label: 'نظرة عامة' },
-    { id: 'orders', label: 'الطلبات والمبيعات' },
-    { id: 'catalog', label: 'المنتجات والأقسام' },
-    { id: 'inventory', label: 'المخزون والحركات' },
-    { id: 'accounting', label: 'المحاسبة والفواتير' },
-    { id: 'branches', label: 'الفروع والتتبع' },
-    { id: 'customers', label: 'العملاء' },
-    { id: 'ads', label: 'الإعلانات والخصومات' },
-    { id: 'audit', label: 'سجل العمليات' },
-    { id: 'settings', label: 'إعدادات المتجر' },
-  ];
+  const activeNavLabel =
+    NAV_GROUPS.flatMap((g) => g.items).find((i) => i.id === section)?.label || 'لوحة المؤشرات';
 
-  const totalRevenue = transactions
-    .filter((t) => t.type === 'sale_revenue' || t.type === 'customer_payment')
-    .reduce((s, t) => s + t.amount, 0);
-  const totalCartons = inventory.reduce((s, i) => s + i.cartonsAvailable, 0);
-  const totalSqm = inventory.reduce((s, i) => s + i.totalSqmAvailable, 0);
+  const selectSection = (id: AdminSection) => {
+    setSection(id);
+    setMobileNavOpen(false);
+  };
 
-  return (
-    <div className="flex min-h-screen flex-col bg-[#F7F6F3] text-[#171717] lg:flex-row">
-      {/* Persistent RTL Sidebar — ZERO link to Root Owner Vault */}
-      <aside className="no-print w-full shrink-0 border-b border-[#E2DFD9] bg-white lg:w-64 lg:border-b-0 lg:border-l">
-        <div className="flex h-16 items-center justify-between border-b border-[#E2DFD9] px-5">
-          <span className="font-display text-xl font-bold">{settings.storeName}</span>
-          <button type="button" onClick={() => onNavigate('/')} className="text-xs text-[#6B6760] hover:text-[#171717]">
-            المتجر
-          </button>
+  const sidebarContent = (
+    <div className="flex h-full flex-col bg-[#FAFAFA] text-[#09090B]">
+      {/* Brand header */}
+      <div className="flex h-14 shrink-0 items-center justify-between border-b border-[#E4E4E7] px-4">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#18181B] text-xs font-bold text-white">
+            {settings.storeName.slice(0, 1)}
+          </div>
+          <div className="min-w-0">
+            <p className="truncate text-sm font-bold leading-tight text-[#09090B]">{settings.storeName}</p>
+            <p className="text-[11px] text-[#71717A]">
+              {role === 'root_owner' ? 'المبرمج / المالك' : 'إدارة المعرض'}
+            </p>
+          </div>
         </div>
-        <nav className="flex gap-1 overflow-x-auto p-3 lg:flex-col">
-          {navItems.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setSection(item.id)}
-              className={`shrink-0 whitespace-nowrap px-3.5 py-2.5 text-right text-xs font-medium transition ${
-                section === item.id ? 'bg-[#1E1D1B] text-white' : 'text-[#4A4741] hover:bg-[#F7F6F3]'
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
-        </nav>
-        <div className="hidden border-t border-[#E2DFD9] p-4 lg:block">
-          <p className="truncate font-mono text-[11px] text-[#6B6760]" dir="ltr">{user.email}</p>
+        <button
+          type="button"
+          onClick={() => setMobileNavOpen(false)}
+          className="rounded-lg p-1.5 text-[#71717A] hover:bg-[#F4F4F5] lg:hidden"
+          aria-label="إغلاق القائمة"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+
+      {/* Grouped Navigation (Studio Admin sidebar pattern) */}
+      <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
+        {NAV_GROUPS.map((group) => (
+          <div key={group.title}>
+            <p className="mb-1.5 px-2.5 text-[11px] font-medium text-[#71717A]">{group.title}</p>
+            <div className="space-y-0.5">
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const active = section === item.id;
+                const badgeCount =
+                  item.id === 'orders' && analytics.pendingOrders > 0
+                    ? analytics.pendingOrders
+                    : item.id === 'inventory' && analytics.lowStockCount > 0
+                    ? analytics.lowStockCount
+                    : item.id === 'accounting' && analytics.openInvoicesCount > 0
+                    ? analytics.openInvoicesCount
+                    : 0;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => selectSection(item.id)}
+                    className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-right text-[13px] transition ${
+                      active
+                        ? 'bg-[#18181B] font-medium text-white shadow-xs'
+                        : 'text-[#3F3F46] hover:bg-[#F4F4F5] hover:text-[#09090B]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-white' : 'text-[#71717A]'}`} />
+                      <span>{item.label}</span>
+                    </span>
+                    {badgeCount > 0 && (
+                      <span
+                        className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${
+                          active ? 'bg-white/20 text-white' : 'bg-[#F4F4F5] text-[#3F3F46]'
+                        }`}
+                      >
+                        {badgeCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </nav>
+
+      {/* Bottom Account Footer */}
+      <div className="shrink-0 space-y-2 border-t border-[#E4E4E7] p-3">
+        <button
+          type="button"
+          onClick={() => onNavigate('/')}
+          className="flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-[#E4E4E7] bg-white text-xs font-medium text-[#3F3F46] transition hover:bg-[#F4F4F5]"
+        >
+          عرض المتجر العام
+        </button>
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-[#E4E4E7] bg-white px-2.5 py-2">
+          <div className="min-w-0">
+            <p className="truncate font-mono text-[11px] font-medium text-[#09090B]" dir="ltr">
+              {user.email}
+            </p>
+            <p className="text-[10px] text-[#71717A]">
+              {role === 'root_owner' ? 'صلاحية كاملة' : 'مدير رئيسي'}
+            </p>
+          </div>
           <button
             type="button"
             onClick={() => logout()}
-            className="mt-3 flex w-full items-center justify-center gap-1.5 border border-[#D4D0C8] py-2 text-xs hover:bg-[#F7F6F3]"
+            title="تسجيل الخروج"
+            aria-label="تسجيل الخروج"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[#71717A] transition hover:bg-red-50 hover:text-red-700"
           >
-            <LogOut className="h-3.5 w-3.5" /> تسجيل الخروج
+            <LogOut className="h-4 w-4" />
           </button>
         </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="flex min-h-screen bg-[#FAFAFA] text-[#09090B]">
+      {/* Desktop Sticky RTL Sidebar */}
+      <aside className="no-print sticky top-0 hidden h-screen w-64 shrink-0 border-l border-[#E4E4E7] lg:block">
+        {sidebarContent}
       </aside>
 
-      <div className="min-w-0 flex-1">
-        <header className="no-print flex h-16 items-center justify-between border-b border-[#E2DFD9] bg-white px-6">
-          <h1 className="font-display text-xl font-bold">
-            {navItems.find((n) => n.id === section)?.label}
-          </h1>
+      {/* Mobile Slide-Over Drawer Sidebar */}
+      {mobileNavOpen && (
+        <div
+          className="no-print fixed inset-0 z-50 flex justify-start bg-black/40 backdrop-blur-[1px] lg:hidden"
+          onClick={() => setMobileNavOpen(false)}
+        >
+          <aside
+            className="h-full w-72 max-w-[85vw] border-l border-[#E4E4E7] bg-[#FAFAFA] shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {sidebarContent}
+          </aside>
+        </div>
+      )}
+
+      {/* Main Content Area */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Studio Admin Sticky Topbar */}
+        <header className="no-print sticky top-0 z-30 flex h-14 shrink-0 items-center justify-between border-b border-[#E4E4E7] bg-white/95 px-4 backdrop-blur-sm sm:px-6">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#E4E4E7] bg-white text-[#3F3F46] hover:bg-[#F4F4F5] lg:hidden"
+              aria-label="فتح القائمة"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
+            <div className="flex items-center gap-2 text-sm">
+              <span className="hidden text-[#71717A] sm:inline">لوحة الإدارة</span>
+              <span className="hidden text-[#D4D4D8] sm:inline">/</span>
+              <h1 className="font-semibold tracking-tight text-[#09090B]">{activeNavLabel}</h1>
+            </div>
+          </div>
+
           <div className="flex items-center gap-2">
-            <span className="hidden text-xs text-[#6B6760] md:inline">
+            <span className="hidden rounded-md border border-[#E4E4E7] bg-[#FAFAFA] px-2.5 py-1 text-[11px] font-medium text-[#52525B] md:inline-flex">
               الأسعار: {settings.showMainStorePrices ? 'ظاهرة' : 'واتساب'}
             </span>
             <button
               type="button"
               onClick={() => setScannerOpen(true)}
-              className="flex items-center gap-1.5 rounded-lg bg-[#1E1D1B] px-3 py-1.5 text-xs font-medium text-white shadow-sm transition hover:bg-[#35332E]"
+              className="flex h-9 items-center gap-1.5 rounded-lg bg-[#18181B] px-3 text-xs font-medium text-white shadow-xs transition hover:bg-[#27272A]"
             >
               <ScanLine className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">مسح باركود / طلب سريع</span>
+              <span className="hidden sm:inline">مسح باركود / نقطة بيع</span>
               <span className="sm:hidden">مسح</span>
             </button>
             <button
               type="button"
-              onClick={handleRefreshAll}
-              className="flex items-center gap-1.5 rounded-lg border border-[#D4D0C8] px-3 py-1.5 text-xs hover:bg-[#F7F6F3]"
+              onClick={() => void handleRefreshAll()}
+              disabled={refreshing}
+              className="flex h-9 items-center gap-1.5 rounded-lg border border-[#E4E4E7] bg-white px-3 text-xs font-medium text-[#3F3F46] transition hover:bg-[#F4F4F5] disabled:opacity-60"
             >
-              <RefreshCw className="h-3.5 w-3.5" /> تحديث
+              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">تحديث</span>
             </button>
           </div>
         </header>
 
-        <main className="p-4 sm:p-6">
+        <main className="mx-auto w-full max-w-[1440px] flex-1 p-4 sm:p-6">
           {notice && (
-            <div className="no-print mb-5 flex items-center justify-between border border-[#D4D0C8] bg-white px-4 py-3 text-xs text-[#171717]">
+            <div className="no-print mb-5 flex items-center justify-between gap-3 rounded-xl border border-[#E4E4E7] bg-white px-4 py-3 text-xs text-[#09090B] shadow-xs">
               <span>{notice}</span>
-              <button type="button" onClick={() => setNotice('')} className="text-[#6B6760] underline">
+              <button
+                type="button"
+                onClick={() => setNotice('')}
+                className="shrink-0 rounded-md px-2 py-1 font-medium text-[#71717A] hover:bg-[#F4F4F5] hover:text-[#09090B]"
+              >
                 إخفاء
               </button>
             </div>
@@ -463,49 +788,248 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
 
           {section === 'overview' && (
             <div className="space-y-6">
-              <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-                <div className="border border-[#E2DFD9] bg-white p-5">
-                  <p className="text-xs text-[#6B6760]">إجمالي الطلبات</p>
-                  <p className="mt-1 font-mono text-2xl font-bold tabular-nums">{orders.length}</p>
-                </div>
-                <div className="border border-[#E2DFD9] bg-white p-5">
-                  <p className="text-xs text-[#6B6760]">إيرادات المبيعات المحصلة</p>
-                  <p className="mt-1 font-mono text-2xl font-bold tabular-nums">{formatCurrencyAmount(totalRevenue, settings.currency)}</p>
-                </div>
-                <div className="border border-[#E2DFD9] bg-white p-5">
-                  <p className="text-xs text-[#6B6760]">المخزون المتاح (كارتون / م²)</p>
-                  <p className="mt-1 font-mono text-xl font-bold tabular-nums">
-                    {totalCartons} ك · {totalSqm.toFixed(1)} م²
+              {/* Studio Admin 4-Card KPI Strip */}
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                <div className="rounded-xl border border-[#E4E4E7] bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+                  <div className="flex items-center justify-between text-xs text-[#71717A]">
+                    <span>إيرادات المبيعات المحصلة</span>
+                    <TrendingUp className="h-4 w-4 text-[#71717A]" />
+                  </div>
+                  <p className="mt-2 font-mono text-2xl font-bold tracking-tight tabular-nums text-[#09090B]">
+                    {formatCurrencyAmount(analytics.collectedRevenue, settings.currency)}
+                  </p>
+                  <p className="mt-1.5 text-[11px] text-[#71717A]">
+                    صافي التدفق: {formatCurrencyAmount(analytics.collectedRevenue - analytics.totalOutflow, settings.currency)}
                   </p>
                 </div>
-                <div className="border border-[#E2DFD9] bg-white p-5">
-                  <p className="text-xs text-[#6B6760]">الفروع النشطة</p>
-                  <p className="mt-1 font-mono text-2xl font-bold tabular-nums">{branches.filter((b) => b.isActive).length}</p>
+
+                <div className="rounded-xl border border-[#E4E4E7] bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+                  <div className="flex items-center justify-between text-xs text-[#71717A]">
+                    <span>الذمم والأقساط المتبقية</span>
+                    <CreditCard className="h-4 w-4 text-[#71717A]" />
+                  </div>
+                  <p className="mt-2 font-mono text-2xl font-bold tracking-tight tabular-nums text-[#09090B]">
+                    {formatCurrencyAmount(analytics.receivables, settings.currency)}
+                  </p>
+                  <p className="mt-1.5 text-[11px] text-[#71717A]">
+                    {analytics.openInvoicesCount} فاتورة مفتوحة بانتظار التحصيل
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-[#E4E4E7] bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+                  <div className="flex items-center justify-between text-xs text-[#71717A]">
+                    <span>الطلبات المسجلة</span>
+                    <ShoppingCart className="h-4 w-4 text-[#71717A]" />
+                  </div>
+                  <p className="mt-2 font-mono text-2xl font-bold tracking-tight tabular-nums text-[#09090B]">
+                    {orders.length}
+                  </p>
+                  <p className="mt-1.5 text-[11px] text-[#71717A]">
+                    {analytics.pendingOrders} طلب جديد / قيد المراجعة
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-[#E4E4E7] bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+                  <div className="flex items-center justify-between text-xs text-[#71717A]">
+                    <span>الرصيد المتاح بالمخزون</span>
+                    <Warehouse className="h-4 w-4 text-[#71717A]" />
+                  </div>
+                  <p className="mt-2 font-mono text-2xl font-bold tracking-tight tabular-nums text-[#09090B]">
+                    {analytics.totalCartons} كارتون
+                  </p>
+                  <p className="mt-1.5 text-[11px] text-[#71717A]">
+                    {analytics.totalSqm.toFixed(1)} م² · {analytics.lowStockCount} صنف منخفض
+                  </p>
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#1E1D1B] bg-[#1E1D1B] p-5 text-white">
+              {/* Studio Admin Charts Grid */}
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+                <div className="rounded-xl border border-[#E4E4E7] bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] lg:col-span-7">
+                  <div className="mb-4 flex items-center justify-between">
+                    <div>
+                      <h2 className="text-sm font-semibold text-[#09090B]">ملخص التدفق المالي</h2>
+                      <p className="text-[11px] text-[#71717A]">مقارنة الإيرادات المحصلة مع الذمم والمصروفات المسجلة</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSection('accounting')}
+                      className="rounded-lg border border-[#E4E4E7] px-2.5 py-1 text-[11px] font-medium text-[#3F3F46] hover:bg-[#F4F4F5]"
+                    >
+                      تفاصيل المحاسبة
+                    </button>
+                  </div>
+                  <div className="h-64 w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={analytics.cashFlowChart} margin={{ top: 8, right: 12, left: 12, bottom: 4 }}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#E4E4E7" vertical={false} />
+                        <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#71717A' }} axisLine={false} tickLine={false} />
+                        <YAxis tick={{ fontSize: 10, fill: '#71717A' }} axisLine={false} tickLine={false} />
+                        <Tooltip
+                          formatter={(val) => formatCurrencyAmount(Number(val), settings.currency)}
+                          contentStyle={{
+                            borderRadius: '8px',
+                            border: '1px solid #E4E4E7',
+                            fontSize: '12px',
+                          }}
+                        />
+                        <Bar dataKey="value" radius={[6, 6, 0, 0]} maxBarSize={56}>
+                          {analytics.cashFlowChart.map((entry, idx) => (
+                            <Cell
+                              key={entry.name}
+                              fill={idx === 0 ? '#18181B' : idx === 1 ? '#52525B' : idx === 2 ? '#A1A1AA' : '#059669'}
+                            />
+                          ))}
+                        </Bar>
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-[#E4E4E7] bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] lg:col-span-5">
+                  <div className="mb-4 flex items-center justify-between">
+                    <div>
+                      <h2 className="text-sm font-semibold text-[#09090B]">توزيع حالات الطلبات</h2>
+                      <p className="text-[11px] text-[#71717A]">نظرة فورية على أحدث {orders.length} طلب مسجل</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSection('orders')}
+                      className="rounded-lg border border-[#E4E4E7] px-2.5 py-1 text-[11px] font-medium text-[#3F3F46] hover:bg-[#F4F4F5]"
+                    >
+                      عرض الكل
+                    </button>
+                  </div>
+                  <div className="h-64 w-full">
+                    {analytics.orderStatusChart.length === 0 ? (
+                      <div className="flex h-full items-center justify-center text-xs text-[#71717A]">
+                        لا توجد طلبات مسجلة بعد.
+                      </div>
+                    ) : (
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart
+                          data={analytics.orderStatusChart}
+                          layout="vertical"
+                          margin={{ top: 4, right: 20, left: 20, bottom: 4 }}
+                        >
+                          <CartesianGrid strokeDasharray="3 3" stroke="#E4E4E7" horizontal={false} />
+                          <XAxis type="number" allowDecimals={false} tick={{ fontSize: 10, fill: '#71717A' }} axisLine={false} tickLine={false} />
+                          <YAxis type="category" dataKey="label" width={90} tick={{ fontSize: 11, fill: '#3F3F46' }} axisLine={false} tickLine={false} />
+                          <Tooltip
+                            contentStyle={{
+                              borderRadius: '8px',
+                              border: '1px solid #E4E4E7',
+                              fontSize: '12px',
+                            }}
+                          />
+                          <Bar dataKey="count" radius={[0, 6, 6, 0]} maxBarSize={24}>
+                            {analytics.orderStatusChart.map((entry, idx) => (
+                              <Cell key={entry.status} fill={CHART_COLORS[idx % CHART_COLORS.length]} />
+                            ))}
+                          </Bar>
+                        </BarChart>
+                      </ResponsiveContainer>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Quick Barcode POS Callout */}
+              <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#18181B] bg-[#18181B] p-5 text-white">
                 <div>
                   <p className="text-sm font-semibold">نقطة بيع سريعة وماسح الباركود بالكاميرا</p>
-                  <p className="mt-0.5 text-xs text-[#CFCAC2]">
-                    امسح أي باركود أو QR بكاميرا الهاتف أو الحاسوب لتجهيز الطلب مباشرةً أو إضافة/خصم المخزون فوراً.
+                  <p className="mt-0.5 text-xs text-[#A1A1AA]">
+                    امسح أي منتج لإظهار سعر المتر والكارتون والقطعة فوراً، وحساب الكارتون والقطع المتبقية مع خيار الدفع الكامل أو الجزئي أو الأقساط.
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => setScannerOpen(true)}
-                  className="flex items-center gap-2 rounded-lg bg-white px-5 py-2.5 text-xs font-semibold text-[#171717] transition hover:bg-[#EDEBE5]"
+                  className="flex h-10 items-center gap-2 rounded-lg bg-white px-5 text-xs font-semibold text-[#09090B] transition hover:bg-[#F4F4F5]"
                 >
                   <ScanLine className="h-4 w-4" />
-                  فتح كاميرا المسح الآن
+                  فتح نقطة البيع والمسح الآن
                 </button>
               </div>
 
+              {/* Recent Orders Data Table (Studio Admin aesthetic) */}
+              <div className="overflow-hidden rounded-xl border border-[#E4E4E7] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+                <div className="flex items-center justify-between border-b border-[#E4E4E7] px-5 py-4">
+                  <div>
+                    <h2 className="text-sm font-semibold text-[#09090B]">أحدث الطلبات الواردة</h2>
+                    <p className="text-[11px] text-[#71717A]">تحديث فوري للطلبات من المتجر الرئيسي والفروع</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSection('orders')}
+                    className="rounded-lg border border-[#E4E4E7] px-3 py-1.5 text-xs font-medium text-[#3F3F46] hover:bg-[#F4F4F5]"
+                  >
+                    إدارة الطلبات
+                  </button>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-right text-xs">
+                    <thead className="border-b border-[#E4E4E7] bg-[#FAFAFA] text-[#71717A]">
+                      <tr>
+                        <th className="px-4 py-3 font-medium">رقم الطلب</th>
+                        <th className="px-4 py-3 font-medium">العميل</th>
+                        <th className="px-4 py-3 font-medium">المصدر</th>
+                        <th className="px-4 py-3 font-medium">الحالة</th>
+                        <th className="px-4 py-3 font-medium">الإجمالي</th>
+                        <th className="px-4 py-3 font-medium">التاريخ</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F4F4F5]">
+                      {orders.slice(0, 6).map((o) => (
+                        <tr
+                          key={o.id}
+                          onClick={() => setSection('orders')}
+                          className="cursor-pointer transition hover:bg-[#FAFAFA]"
+                        >
+                          <td className="px-4 py-3 font-mono font-semibold text-[#09090B]" dir="ltr">
+                            {o.orderNumber}
+                          </td>
+                          <td className="px-4 py-3">
+                            <p className="font-medium text-[#09090B]">{o.customerName}</p>
+                            <p className="font-mono text-[10px] text-[#71717A]" dir="ltr">{o.phone}</p>
+                          </td>
+                          <td className="px-4 py-3 text-[#52525B]">
+                            {o.sourceType === 'branch' ? `فرع: ${o.branchId}` : 'المتجر الرئيسي'}
+                          </td>
+                          <td className="px-4 py-3">
+                            <span
+                              className={`inline-block rounded-md border px-2 py-0.5 text-[11px] font-medium ${
+                                STATUS_BADGE_CLASS[o.status] || 'bg-zinc-100 text-zinc-700 border-zinc-200'
+                              }`}
+                            >
+                              {ORDER_STATUS_LABELS[o.status]}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 font-mono font-semibold tabular-nums text-[#09090B]">
+                            {o.hasPriceSnapshot ? formatCurrencyAmount(o.finalTotal, settings.currency) : '—'}
+                          </td>
+                          <td className="px-4 py-3 text-[11px] text-[#71717A]">
+                            {formatDateTime(o.createdAt)}
+                          </td>
+                        </tr>
+                      ))}
+                      {orders.length === 0 && (
+                        <tr>
+                          <td colSpan={6} className="px-4 py-10 text-center text-xs text-[#71717A]">
+                            لا توجد طلبات مسجلة حالياً.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
               {products.length === 0 && (
-                <div className="border border-[#1E1D1B] bg-white p-6">
-                  <h2 className="font-display text-2xl font-bold">ابدأ بتهيئة كتالوج السيراميك</h2>
-                  <p className="mt-2 text-xs text-[#6B6760]">
-                    قاعدة البيانات جاهزة وفارغة حالياً. يمكنك إنشاء الأقسام الأربعة والمنتجات الخمسة الأساسية مع صورها وأرصدتها الافتتاحية بنقرة واحدة، أو إضافتها يدوياً من تبويب المنتجات.
+                <div className="rounded-xl border border-[#E4E4E7] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+                  <h2 className="text-lg font-bold text-[#09090B]">ابدأ بتهيئة كتالوج السيراميك</h2>
+                  <p className="mt-1.5 text-xs text-[#71717A]">
+                    قاعدة البيانات جاهزة وفارغة حالياً. يمكنك إنشاء الأقسام الأربعة والمنتجات الأساسية مع صورها ومواصفات الكارتون الحقيقية (مثل 30×50 سم · 1.80 م² / 12 قطعة) بنقرة واحدة.
                   </p>
                   <button
                     type="button"
@@ -514,7 +1038,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                       await handleRefreshAll();
                       setNotice('تمت تهيئة المعرض والمستودع الرئيسي بنجاح.');
                     }}
-                    className="mt-4 bg-[#1E1D1B] px-6 py-2.5 text-sm font-medium text-white"
+                    className="mt-4 h-10 rounded-lg bg-[#18181B] px-6 text-xs font-semibold text-white transition hover:bg-[#27272A]"
                   >
                     تهيئة الكتالوج والمستودع الأساسي
                   </button>
@@ -555,6 +1079,8 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
               warehouses={warehouses}
               inventory={inventory}
               movements={movements}
+              costsMap={costsMap}
+              currency={settings.currency}
               lowStockThreshold={settings.lowStockThreshold}
               onOpenScanner={() => setScannerOpen(true)}
               actorRole={actorRole}
@@ -618,6 +1144,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
             pricingMap={pricingMap}
             inventory={inventory}
             warehouses={warehouses}
+            settings={settings}
             currency={settings.currency}
             actorRole={actorRole}
             onCompleted={async (msg) => {

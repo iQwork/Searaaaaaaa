@@ -25,6 +25,7 @@ import {
 } from '../../services/catalogCacheService';
 import {
   calculateInternalCostBreakdown,
+  CERAMIC_PACK_PRESETS,
   formatDate,
   formatIQD,
   numInputValue,
@@ -86,13 +87,13 @@ export function AdminCatalogTab({
   const [pOrigin, setPOrigin] = useState('إيطاليا');
   const [pColor, setPColor] = useState('');
   const [pDesign, setPDesign] = useState('');
-  const [pDims, setPDims] = useState('60×120 سم');
+  const [pDims, setPDims] = useState('30×50 سم');
   const [pUsage, setPUsage] = useState('أرضيات وجدران');
   const [pFinish, setPFinish] = useState('مطفي');
   const [pDesc, setPDesc] = useState('');
   const [pImagesRaw, setPImagesRaw] = useState('');
-  const [pPieces, setPPieces] = useState(2);
-  const [pSqm, setPSqm] = useState(1.44);
+  const [pPieces, setPPieces] = useState(12);
+  const [pSqm, setPSqm] = useState(1.8);
   const [pSaleUnits, setPSaleUnits] = useState<SaleUnit[]>(['carton', 'sqm', 'piece']);
   const [pAvail, setPAvail] = useState<ProductAvailability>('in_stock');
   const [pIsFeatured, setPIsFeatured] = useState(true);
@@ -147,8 +148,9 @@ export function AdminCatalogTab({
     setPFinish('مطفي');
     setPDesc('');
     setPImagesRaw('');
-    setPPieces(2);
-    setPSqm(1.44);
+    setPDims('30×50 سم');
+    setPPieces(12);
+    setPSqm(1.8);
     setPSaleUnits(['carton', 'sqm', 'piece']);
     setPIsFeatured(true);
     setPIsPublished(true);
@@ -521,18 +523,18 @@ export function AdminCatalogTab({
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex gap-2">
+        <div className="flex gap-1.5 rounded-lg border border-[#E4E4E7] bg-[#F4F4F5] p-1">
           <button
             type="button"
             onClick={() => setSub('products')}
-            className={`px-4 py-2 text-xs font-medium ${sub === 'products' ? 'bg-[#1E1D1B] text-white' : 'border border-[#D4D0C8] bg-white'}`}
+            className={`rounded-md px-3.5 py-1.5 text-xs font-medium transition ${sub === 'products' ? 'bg-white text-[#09090B] shadow-xs' : 'text-[#71717A] hover:text-[#09090B]'}`}
           >
             المنتجات ({products.length})
           </button>
           <button
             type="button"
             onClick={() => setSub('categories')}
-            className={`px-4 py-2 text-xs font-medium ${sub === 'categories' ? 'bg-[#1E1D1B] text-white' : 'border border-[#D4D0C8] bg-white'}`}
+            className={`rounded-md px-3.5 py-1.5 text-xs font-medium transition ${sub === 'categories' ? 'bg-white text-[#09090B] shadow-xs' : 'text-[#71717A] hover:text-[#09090B]'}`}
           >
             الأقسام ({categories.length})
           </button>
@@ -542,7 +544,7 @@ export function AdminCatalogTab({
             type="button"
             disabled={exportingPdf}
             onClick={() => void handleExportCatalogPdf()}
-            className="flex items-center gap-1.5 rounded-lg border border-[#1E1D1B] bg-white px-4 py-2 text-xs font-medium text-[#171717] transition hover:bg-[#1E1D1B] hover:text-white disabled:opacity-50"
+            className="flex items-center gap-1.5 rounded-lg border border-[#E4E4E7] bg-white px-3.5 py-2 text-xs font-medium text-[#18181B] shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition hover:bg-[#18181B] hover:text-white disabled:opacity-50"
           >
             <FileDown className="h-3.5 w-3.5" />
             {exportingPdf ? 'جارٍ تصدير PDF...' : 'تصدير كتالوج المنتجات PDF'}
@@ -552,51 +554,51 @@ export function AdminCatalogTab({
 
       {sub === 'categories' && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          <form onSubmit={handleSaveCategory} className="space-y-3 border border-[#E2DFD9] bg-white p-5 lg:col-span-4">
+          <form onSubmit={handleSaveCategory} className="space-y-3 rounded-xl border border-[#E4E4E7] bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)] lg:col-span-4">
             <div className="flex items-center justify-between">
-              <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+              <h3 className="flex items-center gap-1.5 text-sm font-semibold text-[#09090B]">
                 {editingCatId ? <Edit3 className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
                 {editingCatId ? 'تعديل القسم' : 'إضافة قسم جديد'}
               </h3>
               {editingCatId && (
-                <button type="button" onClick={resetCategoryForm} className="text-xs underline">
+                <button type="button" onClick={resetCategoryForm} className="text-xs text-[#71717A] underline hover:text-[#09090B]">
                   إلغاء
                 </button>
               )}
             </div>
-            <input required placeholder="اسم القسم" value={catName} onChange={(e) => setCatName(e.target.value)} className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
-            <input placeholder="وصف مختصر" value={catDesc} onChange={(e) => setCatDesc(e.target.value)} className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
-            <input placeholder="رابط صورة القسم (URL فقط)" value={catImg} onChange={(e) => setCatImg(e.target.value)} dir="ltr" className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
+            <input required placeholder="اسم القسم" value={catName} onChange={(e) => setCatName(e.target.value)} className="w-full rounded-lg border border-[#E4E4E7] bg-white px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none" />
+            <input placeholder="وصف مختصر" value={catDesc} onChange={(e) => setCatDesc(e.target.value)} className="w-full rounded-lg border border-[#E4E4E7] bg-white px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none" />
+            <input placeholder="رابط صورة القسم (URL فقط)" value={catImg} onChange={(e) => setCatImg(e.target.value)} dir="ltr" className="w-full rounded-lg border border-[#E4E4E7] bg-white px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none" />
             {previewCatImg && (
-              <div className="overflow-hidden border border-[#E2DFD9] bg-[#FAF9F6]">
+              <div className="overflow-hidden rounded-lg border border-[#E4E4E7] bg-[#FAFAFA]">
                 <SafeImage src={previewCatImg} alt="معاينة القسم" className="h-24 w-full object-cover" />
               </div>
             )}
             <div>
-              <label className="mb-1 block text-[11px] text-[#6B6760]">ترتيب العرض</label>
-              <input type="number" min={0} placeholder="ترتيب العرض (مثال: 1)" value={numInputValue(catOrder)} onChange={(e) => setCatOrder(parseNumInput(e.target.value))} className="w-full border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
+              <label className="mb-1 block text-[11px] text-[#71717A]">ترتيب العرض</label>
+              <input type="number" min={0} placeholder="ترتيب العرض (مثال: 1)" value={numInputValue(catOrder)} onChange={(e) => setCatOrder(parseNumInput(e.target.value))} className="w-full rounded-lg border border-[#E4E4E7] bg-white px-3 py-2 font-mono text-sm focus:border-[#18181B] focus:outline-none" />
             </div>
-            <button type="submit" className="w-full bg-[#1E1D1B] py-2.5 text-sm font-medium text-white">
+            <button type="submit" className="w-full rounded-lg bg-[#18181B] py-2.5 text-sm font-medium text-white transition hover:bg-[#27272A]">
               {editingCatId ? 'حفظ تعديلات القسم' : 'حفظ القسم'}
             </button>
           </form>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:col-span-8">
             {categories.map((c) => (
-              <div key={c.id} className="flex gap-4 border border-[#E2DFD9] bg-white p-4">
-                <SafeImage src={c.imageUrl} alt={c.name} className="h-20 w-24 shrink-0 object-cover bg-[#ECEAE4]" />
+              <div key={c.id} className="flex gap-4 rounded-xl border border-[#E4E4E7] bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+                <SafeImage src={c.imageUrl} alt={c.name} className="h-20 w-24 shrink-0 rounded-lg object-cover bg-[#F4F4F5]" />
                 <div className="min-w-0 flex-1">
-                  <p className="font-semibold">{c.name}</p>
-                  {c.description && <p className="mt-0.5 line-clamp-1 text-[11px] text-[#6B6760]">{c.description}</p>}
-                  <p className="mt-1 text-xs text-[#6B6760]">الترتيب: {c.sortOrder} · {c.isVisible ? 'ظاهر' : 'مخفي'}</p>
+                  <p className="font-semibold text-[#09090B]">{c.name}</p>
+                  {c.description && <p className="mt-0.5 line-clamp-1 text-[11px] text-[#71717A]">{c.description}</p>}
+                  <p className="mt-1 text-xs text-[#71717A]">الترتيب: {c.sortOrder} · {c.isVisible ? 'ظاهر' : 'مخفي'}</p>
                   <div className="mt-3 flex flex-wrap gap-2">
-                    <button type="button" onClick={() => handleEditCategory(c)} className="flex items-center gap-1 border border-[#D4D0C8] px-2.5 py-1 text-xs hover:bg-[#FAF9F6]">
+                    <button type="button" onClick={() => handleEditCategory(c)} className="flex items-center gap-1 rounded-lg border border-[#E4E4E7] px-2.5 py-1 text-xs hover:bg-[#F4F4F5]">
                       <Edit3 className="h-3 w-3" /> تعديل
                     </button>
-                    <button type="button" onClick={() => toggleCategoryVisible(c)} className="border border-[#D4D0C8] px-2.5 py-1 text-xs">
+                    <button type="button" onClick={() => toggleCategoryVisible(c)} className="rounded-lg border border-[#E4E4E7] px-2.5 py-1 text-xs hover:bg-[#F4F4F5]">
                       {c.isVisible ? 'إخفاء' : 'إظهار'}
                     </button>
-                    <button type="button" onClick={() => deleteCategory(c)} className="border border-red-200 px-2.5 py-1 text-xs text-red-700">
+                    <button type="button" onClick={() => deleteCategory(c)} className="rounded-lg border border-red-200 px-2.5 py-1 text-xs text-red-700 hover:bg-red-50">
                       حذف
                     </button>
                   </div>
@@ -609,39 +611,39 @@ export function AdminCatalogTab({
 
       {sub === 'products' && (
         <div className="space-y-6">
-          <form onSubmit={handleSaveProduct} className="space-y-4 border border-[#E2DFD9] bg-white p-6">
+          <form onSubmit={handleSaveProduct} className="space-y-4 rounded-xl border border-[#E4E4E7] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold">{editingId ? 'تعديل المنتج' : 'إضافة منتج سيراميك جديد'}</h3>
+              <h3 className="text-base font-semibold text-[#09090B]">{editingId ? 'تعديل المنتج' : 'إضافة منتج سيراميك جديد'}</h3>
               {editingId && (
-                <button type="button" onClick={resetProductForm} className="text-xs underline">
+                <button type="button" onClick={resetProductForm} className="text-xs text-[#71717A] underline hover:text-[#09090B]">
                   إلغاء التعديل
                 </button>
               )}
             </div>
 
             <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
-              <input required placeholder="اسم المنتج *" value={pName} onChange={(e) => setPName(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm md:col-span-2" />
-              <input required placeholder="SKU *" value={pSku} onChange={(e) => setPSku(e.target.value)} dir="ltr" className="border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
-              <input placeholder="الباركود (يُنشأ تلقائياً)" value={pBarcode} onChange={(e) => setPBarcode(e.target.value)} dir="ltr" className="border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
+              <input required placeholder="اسم المنتج *" value={pName} onChange={(e) => setPName(e.target.value)} className="rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm md:col-span-2 focus:border-[#18181B] focus:outline-none" />
+              <input required placeholder="SKU *" value={pSku} onChange={(e) => setPSku(e.target.value)} dir="ltr" className="rounded-lg border border-[#E4E4E7] px-3 py-2 font-mono text-sm focus:border-[#18181B] focus:outline-none" />
+              <input placeholder="الباركود (يُنشأ تلقائياً)" value={pBarcode} onChange={(e) => setPBarcode(e.target.value)} dir="ltr" className="rounded-lg border border-[#E4E4E7] px-3 py-2 font-mono text-sm focus:border-[#18181B] focus:outline-none" />
             </div>
 
             <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
-              <select value={pCatId} onChange={(e) => setPCatId(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm">
+              <select value={pCatId} onChange={(e) => setPCatId(e.target.value)} className="rounded-lg border border-[#E4E4E7] bg-white px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none">
                 {categories.map((c) => (
                   <option key={c.id} value={c.id}>{c.name}</option>
                 ))}
               </select>
-              <input required placeholder="الشركة المصنعة" value={pBrand} onChange={(e) => setPBrand(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm" />
-              <input required placeholder="بلد المنشأ" value={pOrigin} onChange={(e) => setPOrigin(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm" />
-              <input required placeholder="القياس (مثال: 60×120 سم)" value={pDims} onChange={(e) => setPDims(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm" />
+              <input required placeholder="الشركة المصنعة" value={pBrand} onChange={(e) => setPBrand(e.target.value)} className="rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none" />
+              <input required placeholder="بلد المنشأ" value={pOrigin} onChange={(e) => setPOrigin(e.target.value)} className="rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none" />
+              <input required placeholder="القياس (مثال: 30×50 سم)" value={pDims} onChange={(e) => setPDims(e.target.value)} className="rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none" />
             </div>
 
             <div className="grid grid-cols-1 gap-3 md:grid-cols-5">
-              <input placeholder="اللون" value={pColor} onChange={(e) => setPColor(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm" />
-              <input placeholder="التصميم" value={pDesign} onChange={(e) => setPDesign(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm" />
-              <input placeholder="الاستخدام" value={pUsage} onChange={(e) => setPUsage(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm" />
-              <input placeholder="السطح / التشطيب (مطفي، لامع...)" value={pFinish} onChange={(e) => setPFinish(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm" />
-              <select value={pAvail} onChange={(e) => setPAvail(e.target.value as ProductAvailability)} className="border border-[#D4D0C8] px-3 py-2 text-sm">
+              <input placeholder="اللون" value={pColor} onChange={(e) => setPColor(e.target.value)} className="rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none" />
+              <input placeholder="التصميم" value={pDesign} onChange={(e) => setPDesign(e.target.value)} className="rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none" />
+              <input placeholder="الاستخدام" value={pUsage} onChange={(e) => setPUsage(e.target.value)} className="rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none" />
+              <input placeholder="السطح / التشطيب (مطفي، لامع...)" value={pFinish} onChange={(e) => setPFinish(e.target.value)} className="rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none" />
+              <select value={pAvail} onChange={(e) => setPAvail(e.target.value as ProductAvailability)} className="rounded-lg border border-[#E4E4E7] bg-white px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none">
                 <option value="in_stock">متوفر</option>
                 <option value="low_stock">كمية محدودة</option>
                 <option value="out_of_stock">نفذت الكمية</option>
@@ -649,30 +651,71 @@ export function AdminCatalogTab({
               </select>
             </div>
 
+            {/* Real-World Ceramic Box Presets Quick-Fill */}
+            <div className="rounded-lg border border-[#E4E4E7] bg-[#FAFAFA] p-3">
+              <p className="mb-2 text-[11px] font-medium text-[#52525B]">
+                مقاسات وتعبئات كارتون السيراميك الشائعة (تعبئة فورية بضغطة واحدة):
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {CERAMIC_PACK_PRESETS.map((preset) => {
+                  const isActive =
+                    pDims === preset.dimensions &&
+                    pSqm === preset.sqmPerCarton &&
+                    pPieces === preset.piecesPerCarton;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => {
+                        setPDims(preset.dimensions);
+                        setPSqm(preset.sqmPerCarton);
+                        setPPieces(preset.piecesPerCarton);
+                        if (pMeterPrice > 0) {
+                          const nextCarton = Math.round(pMeterPrice * preset.sqmPerCarton);
+                          setPCartonPrice(nextCarton);
+                          setPPiecePrice(Math.round(nextCarton / preset.piecesPerCarton));
+                        } else if (pCartonPrice > 0) {
+                          setPMeterPrice(Math.round(pCartonPrice / preset.sqmPerCarton));
+                          setPPiecePrice(Math.round(pCartonPrice / preset.piecesPerCarton));
+                        }
+                      }}
+                      className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition ${
+                        isActive
+                          ? 'border-[#18181B] bg-[#18181B] text-white'
+                          : 'border-[#E4E4E7] bg-white text-[#3F3F46] hover:border-[#18181B]/40 hover:bg-[#F4F4F5]'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
               <div>
-                <label className="mb-1 block text-[11px] text-[#6B6760]">قطع/كارتون</label>
+                <label className="mb-1 block text-[11px] text-[#71717A]">قطع/كارتون</label>
                 <input
                   type="number"
                   step="1"
                   min="1"
-                  placeholder="مثال: 2"
+                  placeholder="مثال: 12"
                   value={numInputValue(pPieces)}
                   onChange={(e) => {
                     const val = parseNumInput(e.target.value);
                     setPPieces(val);
                     if (val > 0 && pCartonPrice > 0) setPPiecePrice(Math.round(pCartonPrice / val));
                   }}
-                  className="w-full border border-[#D4D0C8] px-2.5 py-2 font-mono text-sm"
+                  className="w-full rounded-lg border border-[#E4E4E7] px-2.5 py-2 font-mono text-sm focus:border-[#18181B] focus:outline-none"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-[11px] text-[#6B6760]">م²/كارتون</label>
+                <label className="mb-1 block text-[11px] text-[#71717A]">م²/كارتون</label>
                 <input
                   type="number"
                   step="0.01"
                   min="0.01"
-                  placeholder="مثال: 1.44"
+                  placeholder="مثال: 1.80"
                   value={numInputValue(pSqm)}
                   onChange={(e) => {
                     const val = parseNumInput(e.target.value);
@@ -683,11 +726,11 @@ export function AdminCatalogTab({
                       if (pPieces > 0) setPPiecePrice(Math.round(nextCarton / pPieces));
                     }
                   }}
-                  className="w-full border border-[#D4D0C8] px-2.5 py-2 font-mono text-sm"
+                  className="w-full rounded-lg border border-[#E4E4E7] px-2.5 py-2 font-mono text-sm focus:border-[#18181B] focus:outline-none"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-[11px] font-medium text-[#171717]">سعر بيع المتر (IQD)</label>
+                <label className="mb-1 block text-[11px] font-medium text-[#09090B]">سعر بيع المتر (IQD)</label>
                 <input
                   type="number"
                   min="0"
@@ -700,11 +743,11 @@ export function AdminCatalogTab({
                     setPCartonPrice(nextCarton);
                     setPPiecePrice(pPieces > 0 ? Math.round(nextCarton / pPieces) : 0);
                   }}
-                  className="w-full border border-[#D4D0C8] px-2.5 py-2 font-mono text-sm"
+                  className="w-full rounded-lg border border-[#E4E4E7] px-2.5 py-2 font-mono text-sm focus:border-[#18181B] focus:outline-none"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-[11px] font-medium text-[#171717]">سعر بيع الكارتون</label>
+                <label className="mb-1 block text-[11px] font-medium text-[#09090B]">سعر بيع الكارتون</label>
                 <input
                   type="number"
                   min="0"
@@ -716,11 +759,11 @@ export function AdminCatalogTab({
                     if (pSqm > 0) setPMeterPrice(Math.round(val / pSqm));
                     if (pPieces > 0) setPPiecePrice(Math.round(val / pPieces));
                   }}
-                  className="w-full border border-[#D4D0C8] px-2.5 py-2 font-mono text-sm"
+                  className="w-full rounded-lg border border-[#E4E4E7] px-2.5 py-2 font-mono text-sm focus:border-[#18181B] focus:outline-none"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-[11px] font-medium text-[#171717]">سعر بيع القطعة الواحدة</label>
+                <label className="mb-1 block text-[11px] font-medium text-[#09090B]">سعر بيع القطعة الواحدة</label>
                 <input
                   type="number"
                   min="0"
@@ -735,20 +778,20 @@ export function AdminCatalogTab({
                       if (pSqm > 0) setPMeterPrice(Math.round(nextCarton / pSqm));
                     }
                   }}
-                  className="w-full border border-[#D4D0C8] px-2.5 py-2 font-mono text-sm"
+                  className="w-full rounded-lg border border-[#E4E4E7] px-2.5 py-2 font-mono text-sm focus:border-[#18181B] focus:outline-none"
                 />
               </div>
             </div>
 
             {/* Internal Purchase Cost Calculator (Strictly Private — Never Shown on Storefront) */}
-            <div className="space-y-3 rounded-lg border border-[#D4D0C8] bg-[#FAF9F6] p-4">
+            <div className="space-y-3 rounded-lg border border-[#E4E4E7] bg-[#FAFAFA] p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs font-semibold text-[#171717]">
+                <p className="text-xs font-semibold text-[#09090B]">
                   حاسبة تكلفة الشراء الداخلية (سرية للإدارة فقط — لا تظهر في الواجهة الأمامية)
                 </p>
                 {pCartonPrice > 0 && internalCost.landedCostPerCarton > 0 && (
                   <span
-                    className={`rounded px-2.5 py-0.5 font-mono text-[11px] font-semibold ${
+                    className={`rounded-md px-2.5 py-0.5 font-mono text-[11px] font-semibold ${
                       computedProfitCarton >= 0 ? 'bg-emerald-50 text-emerald-800' : 'bg-red-50 text-red-700'
                     }`}
                   >
@@ -758,52 +801,52 @@ export function AdminCatalogTab({
               </div>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
                 <div>
-                  <label className="mb-1 block text-[11px] text-[#6B6760]">شراء الكارتون (IQD)</label>
+                  <label className="mb-1 block text-[11px] text-[#71717A]">شراء الكارتون (IQD)</label>
                   <input
                     type="number"
                     min="0"
                     placeholder="سعر الشراء"
                     value={numInputValue(pCostCarton)}
                     onChange={(e) => setPCostCarton(parseNumInput(e.target.value))}
-                    className="w-full border border-[#D4D0C8] bg-white px-2.5 py-2 font-mono text-sm"
+                    className="w-full rounded-lg border border-[#E4E4E7] bg-white px-2.5 py-2 font-mono text-sm focus:border-[#18181B] focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11px] text-[#6B6760]">نقل وشحن/كارتون</label>
+                  <label className="mb-1 block text-[11px] text-[#71717A]">نقل وشحن/كارتون</label>
                   <input
                     type="number"
                     min="0"
                     placeholder="تكلفة النقل"
                     value={numInputValue(pShipCarton)}
                     onChange={(e) => setPShipCarton(parseNumInput(e.target.value))}
-                    className="w-full border border-[#D4D0C8] bg-white px-2.5 py-2 font-mono text-sm"
+                    className="w-full rounded-lg border border-[#E4E4E7] bg-white px-2.5 py-2 font-mono text-sm focus:border-[#18181B] focus:outline-none"
                   />
                 </div>
-                <div className="border border-[#E2DFD9] bg-white px-3 py-2 text-[11px]">
-                  <span className="block text-[#6B6760]">التكلفة الصافية / كارتون</span>
-                  <span className="font-mono text-xs font-bold tabular-nums">{formatIQD(internalCost.landedCostPerCarton)}</span>
+                <div className="rounded-lg border border-[#E4E4E7] bg-white px-3 py-2 text-[11px]">
+                  <span className="block text-[#71717A]">التكلفة الصافية / كارتون</span>
+                  <span className="font-mono text-xs font-bold tabular-nums text-[#09090B]">{formatIQD(internalCost.landedCostPerCarton)}</span>
                 </div>
-                <div className="border border-[#E2DFD9] bg-white px-3 py-2 text-[11px]">
-                  <span className="block text-[#6B6760]">التكلفة الصافية / م²</span>
-                  <span className="font-mono text-xs font-bold tabular-nums">{formatIQD(internalCost.landedCostPerMeter)}</span>
+                <div className="rounded-lg border border-[#E4E4E7] bg-white px-3 py-2 text-[11px]">
+                  <span className="block text-[#71717A]">التكلفة الصافية / م²</span>
+                  <span className="font-mono text-xs font-bold tabular-nums text-[#09090B]">{formatIQD(internalCost.landedCostPerMeter)}</span>
                 </div>
-                <div className="border border-[#E2DFD9] bg-white px-3 py-2 text-[11px]">
-                  <span className="block text-[#6B6760]">التكلفة الصافية / قطعة</span>
-                  <span className="font-mono text-xs font-bold tabular-nums">{formatIQD(internalCost.landedCostPerPiece)}</span>
+                <div className="rounded-lg border border-[#E4E4E7] bg-white px-3 py-2 text-[11px]">
+                  <span className="block text-[#71717A]">التكلفة الصافية / قطعة</span>
+                  <span className="font-mono text-xs font-bold tabular-nums text-[#09090B]">{formatIQD(internalCost.landedCostPerPiece)}</span>
                 </div>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-6 border border-[#ECEAE4] bg-[#FAF9F6] px-4 py-3 text-xs">
+            <div className="flex flex-wrap items-center gap-6 rounded-lg border border-[#E4E4E7] bg-[#FAFAFA] px-4 py-3 text-xs">
               <div className="flex flex-wrap items-center gap-3">
-                <span className="font-semibold">وحدات البيع المتاحة:</span>
+                <span className="font-semibold text-[#09090B]">وحدات البيع المتاحة:</span>
                 {ALL_SALE_UNITS.map((unit) => (
                   <label key={unit} className="flex items-center gap-1.5">
                     <input
                       type="checkbox"
                       checked={pSaleUnits.includes(unit)}
                       onChange={() => toggleSaleUnit(unit)}
-                      className="accent-[#1E1D1B]"
+                      className="accent-[#18181B]"
                     />
                     {SALE_UNIT_LABELS[unit]}
                   </label>
@@ -814,7 +857,7 @@ export function AdminCatalogTab({
                   type="checkbox"
                   checked={pIsFeatured}
                   onChange={(e) => setPIsFeatured(e.target.checked)}
-                  className="accent-[#1E1D1B]"
+                  className="accent-[#18181B]"
                 />
                 منتج مميز
               </label>
@@ -823,7 +866,7 @@ export function AdminCatalogTab({
                   type="checkbox"
                   checked={pIsPublished}
                   onChange={(e) => setPIsPublished(e.target.checked)}
-                  className="accent-[#1E1D1B]"
+                  className="accent-[#18181B]"
                 />
                 منشور في المعرض
               </label>
@@ -831,7 +874,7 @@ export function AdminCatalogTab({
 
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               <div>
-                <label className="mb-1 block text-xs font-medium">روابط صور المنتج (رابط واحد في كل سطر — بدون رفع للمخزن)</label>
+                <label className="mb-1 block text-xs font-medium text-[#09090B]">روابط صور المنتج (رابط واحد في كل سطر — بدون رفع للمخزن)</label>
                 <textarea
                   rows={2}
                   required
@@ -839,7 +882,7 @@ export function AdminCatalogTab({
                   placeholder="https://example.com/tile-image.jpg"
                   value={pImagesRaw}
                   onChange={(e) => setPImagesRaw(e.target.value)}
-                  className="w-full border border-[#D4D0C8] px-3 py-2 font-mono text-xs"
+                  className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 font-mono text-xs focus:border-[#18181B] focus:outline-none"
                 />
                 {previewImages.length > 0 && (
                   <div className="mt-2 flex flex-wrap gap-2">
@@ -848,42 +891,42 @@ export function AdminCatalogTab({
                         key={`${url}-${idx}`}
                         src={url}
                         alt={`معاينة ${idx + 1}`}
-                        className="h-14 w-16 border border-[#E2DFD9] object-cover bg-[#ECEAE4]"
+                        className="h-14 w-16 rounded-lg border border-[#E4E4E7] object-cover bg-[#F4F4F5]"
                       />
                     ))}
                   </div>
                 )}
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium">وصف المنتج</label>
+                <label className="mb-1 block text-xs font-medium text-[#09090B]">وصف المنتج</label>
                 <textarea
                   rows={2}
                   value={pDesc}
                   onChange={(e) => setPDesc(e.target.value)}
-                  className="w-full border border-[#D4D0C8] px-3 py-2 text-sm"
+                  className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none"
                 />
               </div>
             </div>
 
             {!editingId && (
-              <div className="grid grid-cols-1 gap-3 border border-[#D4D0C8] bg-[#FAF9F6] p-4 sm:grid-cols-3">
+              <div className="grid grid-cols-1 gap-3 rounded-lg border border-[#E4E4E7] bg-[#FAFAFA] p-4 sm:grid-cols-3">
                 <div className="sm:col-span-1">
-                  <label className="mb-1 block text-xs font-semibold text-[#171717]">رصيد المخزون الافتتاحي (كارتون)</label>
+                  <label className="mb-1 block text-xs font-semibold text-[#09090B]">رصيد المخزون الافتتاحي (كارتون)</label>
                   <input
                     type="number"
                     min={0}
                     value={numInputValue(pOpeningStock)}
                     onChange={(e) => setPOpeningStock(Math.max(0, parseNumInput(e.target.value)))}
                     placeholder="اتركه فارغاً أو أدخل الكمية"
-                    className="w-full border border-[#D4D0C8] bg-white px-3 py-2 font-mono text-sm"
+                    className="w-full rounded-lg border border-[#E4E4E7] bg-white px-3 py-2 font-mono text-sm focus:border-[#18181B] focus:outline-none"
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  <label className="mb-1 block text-xs font-semibold text-[#171717]">المستودع</label>
+                  <label className="mb-1 block text-xs font-semibold text-[#09090B]">المستودع</label>
                   <select
                     value={pOpeningWhId || warehouses[0]?.id || 'main_warehouse'}
                     onChange={(e) => setPOpeningWhId(e.target.value)}
-                    className="w-full border border-[#D4D0C8] bg-white px-3 py-2 text-sm"
+                    className="w-full rounded-lg border border-[#E4E4E7] bg-white px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none"
                   >
                     {warehouses.length === 0 ? (
                       <option value="main_warehouse">المستودع الرئيسي</option>
@@ -897,13 +940,13 @@ export function AdminCatalogTab({
               </div>
             )}
 
-            <button type="submit" className="bg-[#1E1D1B] px-8 py-2.5 text-sm font-medium text-white hover:bg-[#35332E]">
+            <button type="submit" className="rounded-lg bg-[#18181B] px-8 py-2.5 text-sm font-medium text-white transition hover:bg-[#27272A]">
               {editingId ? 'تحديث المنتج' : 'حفظ المنتج'}
             </button>
           </form>
 
           {barcodeProduct && (
-            <div className="flex flex-col items-center border border-[#E2DFD9] bg-white p-6">
+            <div className="flex flex-col items-center rounded-xl border border-[#E4E4E7] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
               <ProductBarcodeLabel
                 code={barcodeProduct.barcode}
                 productName={barcodeProduct.name}
@@ -911,29 +954,30 @@ export function AdminCatalogTab({
                 sku={barcodeProduct.sku}
                 productId={barcodeProduct.id}
               />
-              <button type="button" onClick={() => setBarcodeProduct(null)} className="mt-3 text-xs underline">
+              <button type="button" onClick={() => setBarcodeProduct(null)} className="mt-3 text-xs text-[#71717A] underline hover:text-[#09090B]">
                 إغلاق
               </button>
             </div>
           )}
 
-          <div className="overflow-x-auto border border-[#E2DFD9] bg-white">
+          <div className="overflow-hidden rounded-xl border border-[#E4E4E7] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+            <div className="overflow-x-auto">
             <table className="w-full text-right text-xs">
-              <thead className="border-b border-[#E2DFD9] bg-[#FAF9F6] text-[#6B6760]">
+              <thead className="border-b border-[#E4E4E7] bg-[#FAFAFA] text-[#71717A]">
                 <tr>
-                  <th className="p-3">الصورة</th>
-                  <th className="p-3">المنتج</th>
-                  <th className="p-3">SKU / الباركود</th>
-                  <th className="p-3">القياس / الكارتون</th>
-                  <th className="p-3">الرصيد المخزني</th>
-                  <th className="p-3">المبيع (م² / قطعة / كارتون)</th>
-                  <th className="p-3">التكلفة الداخلية</th>
-                  <th className="p-3">تاريخ الإضافة</th>
-                  <th className="p-3">الحالة</th>
-                  <th className="p-3">إجراءات</th>
+                  <th className="p-3 font-medium">الصورة</th>
+                  <th className="p-3 font-medium">المنتج</th>
+                  <th className="p-3 font-medium">SKU / الباركود</th>
+                  <th className="p-3 font-medium">القياس / الكارتون</th>
+                  <th className="p-3 font-medium">الرصيد المخزني</th>
+                  <th className="p-3 font-medium">المبيع (م² / قطعة / كارتون)</th>
+                  <th className="p-3 font-medium">التكلفة الداخلية</th>
+                  <th className="p-3 font-medium">تاريخ الإضافة</th>
+                  <th className="p-3 font-medium">الحالة</th>
+                  <th className="p-3 font-medium">إجراءات</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E2DFD9]">
+              <tbody className="divide-y divide-[#F4F4F5]">
                 {products.map((p) => {
                   const pr = pricingMap[p.id];
                   const ct = costsMap[p.id];
@@ -942,24 +986,24 @@ export function AdminCatalogTab({
                   const landedCartonCost = ct ? (ct.purchaseCostPerCarton || 0) + (ct.shippingCostPerCarton || 0) : 0;
                   return (
                     <React.Fragment key={p.id}>
-                    <tr>
+                    <tr className="hover:bg-[#FAFAFA]">
                       <td className="p-2.5">
-                        <SafeImage src={p.imageUrls[0]} alt={p.name} className="h-12 w-14 object-cover bg-[#ECEAE4]" />
+                        <SafeImage src={p.imageUrls[0]} alt={p.name} className="h-12 w-14 rounded-lg object-cover bg-[#F4F4F5]" />
                       </td>
                       <td className="p-3">
-                        <p className="font-semibold">{p.name}{p.isFeatured ? ' ★' : ''}</p>
-                        <p className="text-[11px] text-[#6B6760]">{p.brand} · {p.origin}{p.finish ? ` · ${p.finish}` : ''}</p>
+                        <p className="font-semibold text-[#09090B]">{p.name}{p.isFeatured ? ' ★' : ''}</p>
+                        <p className="text-[11px] text-[#71717A]">{p.brand} · {p.origin}{p.finish ? ` · ${p.finish}` : ''}</p>
                       </td>
                       <td className="p-3 font-mono text-[11px]" dir="ltr">
                         <div>{p.sku}</div>
-                        <div className="text-[#6B6760]">{p.barcode}</div>
+                        <div className="text-[#71717A]">{p.barcode}</div>
                       </td>
                       <td className="p-3 font-mono tabular-nums">
                         {p.dimensions} · {p.sqmPerCarton}م² ({p.piecesPerCarton}ق)
                       </td>
                       <td className="p-3 font-mono tabular-nums">
                         <div>{inv.cartons} كارتون</div>
-                        <div className="text-[11px] text-[#6B6760]">{inv.sqm.toFixed(2)} م²</div>
+                        <div className="text-[11px] text-[#71717A]">{inv.sqm.toFixed(2)} م²</div>
                         <button
                           type="button"
                           onClick={() => {
@@ -967,52 +1011,56 @@ export function AdminCatalogTab({
                             setQuickStockWhId(warehouses[0]?.id || 'main_warehouse');
                             setQuickStockCartons(0);
                           }}
-                          className="mt-1 border border-[#1E1D1B] px-2 py-0.5 font-sans text-[10px] font-medium hover:bg-[#1E1D1B] hover:text-white"
+                          className="mt-1 rounded-md border border-[#E4E4E7] px-2 py-0.5 font-sans text-[10px] font-medium hover:bg-[#18181B] hover:text-white"
                         >
                           + / - مخزون
                         </button>
                       </td>
                       <td className="p-3 font-mono tabular-nums">
                         <div>{pr ? formatIQD(pr.pricePerMeter) : '—'} / م²</div>
-                        <div className="text-[#3D483F]">{pieceSell ? formatIQD(pieceSell) : '—'} / قطعة</div>
-                        <div className="text-[#6B6760]">{pr ? formatIQD(pr.pricePerCarton) : '—'} / ك</div>
+                        <div className="text-emerald-700">{pieceSell ? formatIQD(pieceSell) : '—'} / قطعة</div>
+                        <div className="text-[#71717A]">{pr ? formatIQD(pr.pricePerCarton) : '—'} / ك</div>
                       </td>
-                      <td className="p-3 font-mono tabular-nums text-[#6B6760]">
+                      <td className="p-3 font-mono tabular-nums text-[#71717A]">
                         <div>{ct ? formatIQD(landedCartonCost) : '—'} / ك</div>
                         {ct && p.piecesPerCarton > 0 && (
                           <div className="text-[10px]">{formatIQD(Math.round(landedCartonCost / p.piecesPerCarton))} / ق</div>
                         )}
                       </td>
-                      <td className="p-3 font-mono text-[11px] whitespace-nowrap text-[#6B6760]">
+                      <td className="p-3 font-mono text-[11px] whitespace-nowrap text-[#71717A]">
                         {formatDate(p.createdAt)}
                       </td>
-                      <td className="p-3">{p.isPublished ? 'منشور' : 'مخفي'}</td>
+                      <td className="p-3">
+                        <span className={`inline-block rounded-md px-2 py-0.5 text-[10px] font-medium ${p.isPublished ? 'bg-emerald-50 text-emerald-700' : 'bg-[#F4F4F5] text-[#71717A]'}`}>
+                          {p.isPublished ? 'منشور' : 'مخفي'}
+                        </span>
+                      </td>
                       <td className="p-3">
                         <div className="flex items-center gap-1.5">
-                          <button type="button" onClick={() => handleEditProduct(p)} className="border border-[#D4D0C8] px-2 py-1 hover:bg-[#F7F6F3]">
+                          <button type="button" onClick={() => handleEditProduct(p)} className="rounded-md border border-[#E4E4E7] px-2 py-1 hover:bg-[#F4F4F5]">
                             تعديل
                           </button>
-                          <button type="button" onClick={() => setBarcodeProduct(p)} title="باركود و QR" className="border border-[#D4D0C8] p-1 hover:bg-[#F7F6F3]">
+                          <button type="button" onClick={() => setBarcodeProduct(p)} title="باركود و QR" className="rounded-md border border-[#E4E4E7] p-1 hover:bg-[#F4F4F5]">
                             <Printer className="h-3.5 w-3.5" />
                           </button>
-                          <button type="button" onClick={() => toggleProductPublish(p)} title="إخفاء/إظهار" className="border border-[#D4D0C8] p-1 hover:bg-[#F7F6F3]">
+                          <button type="button" onClick={() => toggleProductPublish(p)} title="إخفاء/إظهار" className="rounded-md border border-[#E4E4E7] p-1 hover:bg-[#F4F4F5]">
                             {p.isPublished ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                           </button>
-                          <button type="button" onClick={() => deleteProduct(p)} title="حذف" className="border border-red-200 p-1 text-red-700 hover:bg-red-50">
+                          <button type="button" onClick={() => deleteProduct(p)} title="حذف" className="rounded-md border border-red-200 p-1 text-red-700 hover:bg-red-50">
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
                         </div>
                       </td>
                     </tr>
                     {quickStockProductId === p.id && (
-                      <tr className="bg-[#FAF9F6]">
+                      <tr className="bg-[#FAFAFA]">
                         <td colSpan={10} className="p-3">
                           <div className="flex flex-wrap items-center gap-2 text-xs">
                             <span className="font-semibold">تعديل سريع لمخزون «{p.name}»:</span>
                             <select
                               value={quickStockWhId}
                               onChange={(e) => setQuickStockWhId(e.target.value)}
-                              className="border border-[#D4D0C8] bg-white px-2.5 py-1.5"
+                              className="rounded-lg border border-[#E4E4E7] bg-white px-2.5 py-1.5"
                             >
                               {warehouses.length === 0 ? (
                                 <option value="main_warehouse">المستودع الرئيسي</option>
@@ -1028,14 +1076,14 @@ export function AdminCatalogTab({
                               placeholder="الكمية"
                               value={numInputValue(quickStockCartons)}
                               onChange={(e) => setQuickStockCartons(Math.max(0, parseNumInput(e.target.value)))}
-                              className="w-24 border border-[#D4D0C8] bg-white px-2.5 py-1.5 font-mono"
+                              className="w-24 rounded-lg border border-[#E4E4E7] bg-white px-2.5 py-1.5 font-mono"
                             />
-                            <span className="text-[#6B6760]">كارتون</span>
+                            <span className="text-[#71717A]">كارتون</span>
                             <button
                               type="button"
                               disabled={quickStockBusy}
                               onClick={() => void handleQuickAddStock(p, 1)}
-                              className="bg-emerald-800 px-3 py-1.5 font-medium text-white disabled:opacity-50"
+                              className="rounded-lg bg-emerald-700 px-3 py-1.5 font-medium text-white hover:bg-emerald-800 disabled:opacity-50"
                             >
                               + إضافة للمخزون
                             </button>
@@ -1043,14 +1091,14 @@ export function AdminCatalogTab({
                               type="button"
                               disabled={quickStockBusy}
                               onClick={() => void handleQuickAddStock(p, -1)}
-                              className="border border-red-300 bg-white px-3 py-1.5 font-medium text-red-700 disabled:opacity-50"
+                              className="rounded-lg border border-red-300 bg-white px-3 py-1.5 font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
                             >
                               - خصم
                             </button>
                             <button
                               type="button"
                               onClick={() => setQuickStockProductId(null)}
-                              className="mr-auto text-[#6B6760] underline"
+                              className="mr-auto text-[#71717A] underline"
                             >
                               إلغاء
                             </button>
@@ -1063,6 +1111,7 @@ export function AdminCatalogTab({
                 })}
               </tbody>
             </table>
+            </div>
           </div>
         </div>
       )}

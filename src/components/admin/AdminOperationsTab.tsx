@@ -665,16 +665,16 @@ export function AdminOperationsTab({
     return (
       <div className="space-y-6">
         {actorRole !== 'root_owner' && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border border-[#D4D0C8] bg-[#FAF9F6] px-4 py-3 text-xs text-[#4A4741]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border border-[#E4E4E7] bg-[#FAFAFA] px-4 py-3 text-xs text-[#4A4741]">
             <span>
               عدد الفروع المسموح به: <strong className="font-mono">{branches.length} / {Math.max(1, Number(settings.maxBranches ?? 20))}</strong>
             </span>
-            <span className="text-[#6B6760]">إنشاء أو حذف الفروع وإدارة حساباتها من صلاحية المبرمج فقط.</span>
+            <span className="text-[#71717A]">إنشاء أو حذف الفروع وإدارة حساباتها من صلاحية المبرمج فقط.</span>
           </div>
         )}
 
         {canManageBranches && (actorRole === 'root_owner' || Boolean(editingBranchSlug)) && (
-          <form onSubmit={handleSaveBranch} className="space-y-3 border border-[#E2DFD9] bg-white p-5">
+          <form onSubmit={handleSaveBranch} className="space-y-3 border border-[#E4E4E7] bg-white p-5">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold">
                 {editingBranchSlug ? `تعديل واجهة المبيعات: /branch/${editingBranchSlug}` : 'إضافة فرع جديد'}
@@ -693,66 +693,66 @@ export function AdminOperationsTab({
                 value={bSlug}
                 onChange={(e) => setBSlug(e.target.value)}
                 dir="ltr"
-                className="border border-[#D4D0C8] px-3 py-2 text-sm disabled:bg-[#F7F6F3]"
+                className="border border-[#E4E4E7] px-3 py-2 text-sm disabled:bg-[#F7F6F3]"
               />
-              <input required placeholder="اسم الفرع" value={bName} onChange={(e) => setBName(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm" />
-              <input required placeholder="اسم صاحب الفرع" value={bOwner} onChange={(e) => setBOwner(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm" />
-              <input placeholder="المدينة" value={bCity} onChange={(e) => setBCity(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm" />
+              <input required placeholder="اسم الفرع" value={bName} onChange={(e) => setBName(e.target.value)} className="border border-[#E4E4E7] px-3 py-2 text-sm" />
+              <input required placeholder="اسم صاحب الفرع" value={bOwner} onChange={(e) => setBOwner(e.target.value)} className="border border-[#E4E4E7] px-3 py-2 text-sm" />
+              <input placeholder="المدينة" value={bCity} onChange={(e) => setBCity(e.target.value)} className="border border-[#E4E4E7] px-3 py-2 text-sm" />
             </div>
             <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
-              <input placeholder="رقم الهاتف" value={bPhone} onChange={(e) => setBPhone(e.target.value)} dir="ltr" className="border border-[#D4D0C8] px-3 py-2 text-sm" />
-              <input placeholder="العنوان النصي" value={bAddress} onChange={(e) => setBAddress(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm" />
-              <input placeholder="رابط الخريطة (URL)" value={bMapUrl} onChange={(e) => setBMapUrl(e.target.value)} dir="ltr" className="border border-[#D4D0C8] px-3 py-2 text-sm" />
-              <input placeholder="أوقات العمل (اختياري)" value={bWorkingHours} onChange={(e) => setBWorkingHours(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm" />
+              <input placeholder="رقم الهاتف" value={bPhone} onChange={(e) => setBPhone(e.target.value)} dir="ltr" className="border border-[#E4E4E7] px-3 py-2 text-sm" />
+              <input placeholder="العنوان النصي" value={bAddress} onChange={(e) => setBAddress(e.target.value)} className="border border-[#E4E4E7] px-3 py-2 text-sm" />
+              <input placeholder="رابط الخريطة (URL)" value={bMapUrl} onChange={(e) => setBMapUrl(e.target.value)} dir="ltr" className="border border-[#E4E4E7] px-3 py-2 text-sm" />
+              <input placeholder="أوقات العمل (اختياري)" value={bWorkingHours} onChange={(e) => setBWorkingHours(e.target.value)} className="border border-[#E4E4E7] px-3 py-2 text-sm" />
             </div>
 
             {/* Custom Sales Interface Branding, Links & Policies */}
-            <div className="space-y-3 border border-[#E2DFD9] bg-[#FAF9F6] p-4">
+            <div className="space-y-3 border border-[#E4E4E7] bg-[#FAFAFA] p-4">
               <p className="text-xs font-semibold text-[#171717]">
                 تخصيص واجهة المبيعات العامة (لا تظهر كلمة «فرع» للعملاء)
               </p>
               <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
                 <div>
-                  <label className="mb-1 block text-[11px] text-[#6B6760]">مسمى الواجهة للعملاء</label>
+                  <label className="mb-1 block text-[11px] text-[#71717A]">مسمى الواجهة للعملاء</label>
                   <input
                     placeholder="مثال: واجهة مبيعات"
                     value={bDisplayLabel}
                     onChange={(e) => setBDisplayLabel(e.target.value)}
-                    className="w-full border border-[#D4D0C8] bg-white px-3 py-2 text-sm"
+                    className="w-full border border-[#E4E4E7] bg-white px-3 py-2 text-sm"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11px] text-[#6B6760]">عنوان الواجهة الرئيسي</label>
+                  <label className="mb-1 block text-[11px] text-[#71717A]">عنوان الواجهة الرئيسي</label>
                   <input
                     placeholder="مثال: مبيعات بغداد – المنصور"
                     value={bStorefrontTitle}
                     onChange={(e) => setBStorefrontTitle(e.target.value)}
-                    className="w-full border border-[#D4D0C8] bg-white px-3 py-2 text-sm"
+                    className="w-full border border-[#E4E4E7] bg-white px-3 py-2 text-sm"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11px] text-[#6B6760]">رابط صورة الغلاف (URL اختياري)</label>
+                  <label className="mb-1 block text-[11px] text-[#71717A]">رابط صورة الغلاف (URL اختياري)</label>
                   <input
                     placeholder="https://..."
                     value={bHeroImageUrl}
                     onChange={(e) => setBHeroImageUrl(e.target.value)}
                     dir="ltr"
-                    className="w-full border border-[#D4D0C8] bg-white px-3 py-2 text-sm"
+                    className="w-full border border-[#E4E4E7] bg-white px-3 py-2 text-sm"
                   />
                 </div>
               </div>
               <div>
-                <label className="mb-1 block text-[11px] text-[#6B6760]">وصف الواجهة المخصص</label>
+                <label className="mb-1 block text-[11px] text-[#71717A]">وصف الواجهة المخصص</label>
                 <input
                   placeholder="وصف مختصر يظهر أعلى الواجهة وفي التذييل..."
                   value={bStorefrontSubtitle}
                   onChange={(e) => setBStorefrontSubtitle(e.target.value)}
-                  className="w-full border border-[#D4D0C8] bg-white px-3 py-2 text-sm"
+                  className="w-full border border-[#E4E4E7] bg-white px-3 py-2 text-sm"
                 />
               </div>
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                <input placeholder="رابط إنستغرام (URL)" value={bInstagramUrl} onChange={(e) => setBInstagramUrl(e.target.value)} dir="ltr" className="border border-[#D4D0C8] bg-white px-3 py-2 text-xs" />
-                <input placeholder="رابط فيسبوك (URL)" value={bFacebookUrl} onChange={(e) => setBFacebookUrl(e.target.value)} dir="ltr" className="border border-[#D4D0C8] bg-white px-3 py-2 text-xs" />
+                <input placeholder="رابط إنستغرام (URL)" value={bInstagramUrl} onChange={(e) => setBInstagramUrl(e.target.value)} dir="ltr" className="border border-[#E4E4E7] bg-white px-3 py-2 text-xs" />
+                <input placeholder="رابط فيسبوك (URL)" value={bFacebookUrl} onChange={(e) => setBFacebookUrl(e.target.value)} dir="ltr" className="border border-[#E4E4E7] bg-white px-3 py-2 text-xs" />
               </div>
 
               {/* Dynamic Custom Links */}
@@ -763,7 +763,7 @@ export function AdminOperationsTab({
                     <button
                       type="button"
                       onClick={() => setBCustomLinks((prev) => [...prev, { label: '', url: '' }])}
-                      className="border border-[#1E1D1B] bg-white px-2.5 py-1 text-[11px] font-medium"
+                      className="border border-[#18181B] bg-white px-2.5 py-1 text-[11px] font-medium"
                     >
                       + إضافة رابط
                     </button>
@@ -777,7 +777,7 @@ export function AdminOperationsTab({
                       onChange={(e) =>
                         setBCustomLinks((prev) => prev.map((x, i) => (i === idx ? { ...x, label: e.target.value } : x)))
                       }
-                      className="border border-[#D4D0C8] bg-white px-2.5 py-1.5 text-xs sm:col-span-4"
+                      className="border border-[#E4E4E7] bg-white px-2.5 py-1.5 text-xs sm:col-span-4"
                     />
                     <input
                       placeholder="https://..."
@@ -786,7 +786,7 @@ export function AdminOperationsTab({
                         setBCustomLinks((prev) => prev.map((x, i) => (i === idx ? { ...x, url: e.target.value } : x)))
                       }
                       dir="ltr"
-                      className="border border-[#D4D0C8] bg-white px-2.5 py-1.5 text-xs sm:col-span-7"
+                      className="border border-[#E4E4E7] bg-white px-2.5 py-1.5 text-xs sm:col-span-7"
                     />
                     <button
                       type="button"
@@ -800,9 +800,9 @@ export function AdminOperationsTab({
               </div>
 
               <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
-                <textarea rows={2} placeholder="سياسة توصيل مخصصة (اختياري)" value={bDeliveryPolicy} onChange={(e) => setBDeliveryPolicy(e.target.value)} className="border border-[#D4D0C8] bg-white px-2.5 py-1.5 text-xs" />
-                <textarea rows={2} placeholder="سياسة استبدال مخصصة (اختياري)" value={bExchangePolicy} onChange={(e) => setBExchangePolicy(e.target.value)} className="border border-[#D4D0C8] bg-white px-2.5 py-1.5 text-xs" />
-                <textarea rows={2} placeholder="سياسة إرجاع مخصصة (اختياري)" value={bReturnPolicy} onChange={(e) => setBReturnPolicy(e.target.value)} className="border border-[#D4D0C8] bg-white px-2.5 py-1.5 text-xs" />
+                <textarea rows={2} placeholder="سياسة توصيل مخصصة (اختياري)" value={bDeliveryPolicy} onChange={(e) => setBDeliveryPolicy(e.target.value)} className="border border-[#E4E4E7] bg-white px-2.5 py-1.5 text-xs" />
+                <textarea rows={2} placeholder="سياسة استبدال مخصصة (اختياري)" value={bExchangePolicy} onChange={(e) => setBExchangePolicy(e.target.value)} className="border border-[#E4E4E7] bg-white px-2.5 py-1.5 text-xs" />
+                <textarea rows={2} placeholder="سياسة إرجاع مخصصة (اختياري)" value={bReturnPolicy} onChange={(e) => setBReturnPolicy(e.target.value)} className="border border-[#E4E4E7] bg-white px-2.5 py-1.5 text-xs" />
               </div>
             </div>
 
@@ -812,11 +812,11 @@ export function AdminOperationsTab({
                   type="checkbox"
                   checked={bAllowPriceToggle}
                   onChange={(e) => setBAllowPriceToggle(e.target.checked)}
-                  className="h-4 w-4 accent-[#1E1D1B]"
+                  className="h-4 w-4 accent-[#18181B]"
                 />
                 السماح لصاحب هذه الواجهة بإظهار/إخفاء الأسعار وتعديل أسعارها من بوابته الخاصة
               </label>
-              <button type="submit" className="bg-[#1E1D1B] px-7 py-2.5 text-sm font-medium text-white hover:bg-[#35332E]">
+              <button type="submit" className="bg-[#18181B] px-7 py-2.5 text-sm font-medium text-white hover:bg-[#27272A]">
                 {editingBranchSlug ? 'حفظ التعديلات' : 'إضافة واجهة مبيعات'}
               </button>
             </div>
@@ -832,9 +832,9 @@ export function AdminOperationsTab({
           </div>
         )}
 
-        <div className="overflow-x-auto border border-[#E2DFD9] bg-white">
+        <div className="overflow-x-auto border border-[#E4E4E7] bg-white">
           <table className="w-full text-right text-xs">
-            <thead className="border-b border-[#E2DFD9] bg-[#FAF9F6] text-[#6B6760]">
+            <thead className="border-b border-[#E4E4E7] bg-[#FAFAFA] text-[#71717A]">
               <tr>
                 <th className="p-3">الفرع</th>
                 <th className="p-3">الرابط والحالة</th>
@@ -845,21 +845,21 @@ export function AdminOperationsTab({
                 <th className="p-3">إجراءات</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#E2DFD9]">
+            <tbody className="divide-y divide-[#F4F4F5]">
               {branches.map((b) => {
                 const bOrders = orders.filter((o) => o.branchId === b.slug);
                 const delivered = bOrders.filter((o) => o.status === 'delivered').length;
                 const rejected = bOrders.filter((o) => o.status === 'rejected' || o.status === 'cancelled').length;
                 const sales = bOrders.reduce((s, o) => s + Number(o.finalTotal || 0), 0);
                 return (
-                  <tr key={b.slug} className={!b.isActive ? 'bg-[#FAF9F6] opacity-70' : ''}>
+                  <tr key={b.slug} className={!b.isActive ? 'bg-[#FAFAFA] opacity-70' : ''}>
                     <td className="p-3">
                       <p className="font-medium">{b.name}</p>
-                      <p className="text-[11px] text-[#6B6760]">{b.ownerName}{b.city ? ` · ${b.city}` : ''}{b.phone ? ` · ${b.phone}` : ''}</p>
+                      <p className="text-[11px] text-[#71717A]">{b.ownerName}{b.city ? ` · ${b.city}` : ''}{b.phone ? ` · ${b.phone}` : ''}</p>
                     </td>
                     <td className="p-3">
                       <p className="font-mono" dir="ltr">/branch/{b.slug}</p>
-                      <p className="text-[11px] text-[#6B6760]">
+                      <p className="text-[11px] text-[#71717A]">
                         {b.isActive ? 'نشط' : 'معطّل'} · {b.hideAllPrices ? 'أسعار مخفية' : 'أسعار ظاهرة'} ·{' '}
                         {b.allowBranchPriceToggle === true ? 'يحق للفرع تعديل العرض' : 'التحكم للإدارة فقط'}
                       </p>
@@ -876,14 +876,14 @@ export function AdminOperationsTab({
                             onClick={() => setPricingBranchSlug(pricingBranchSlug === b.slug ? null : b.slug)}
                             className={`border px-2.5 py-1 text-[11px] font-medium ${
                               pricingBranchSlug === b.slug
-                                ? 'border-[#1E1D1B] bg-[#1E1D1B] text-white'
-                                : 'border-[#1E1D1B] text-[#171717] hover:bg-[#FAF9F6]'
+                                ? 'border-[#18181B] bg-[#18181B] text-white'
+                                : 'border-[#18181B] text-[#171717] hover:bg-[#FAFAFA]'
                             }`}
                           >
                             الأسعار
                           </button>
                         )}
-                        <button type="button" onClick={() => setQrBranch(b)} className="flex items-center gap-1 border border-[#D4D0C8] px-2 py-1">
+                        <button type="button" onClick={() => setQrBranch(b)} className="flex items-center gap-1 border border-[#E4E4E7] px-2 py-1">
                           <QrCode className="h-3.5 w-3.5" /> QR
                         </button>
                         {canManageBranches && (
@@ -913,7 +913,7 @@ export function AdminOperationsTab({
                                 setBReturnPolicy(b.returnPolicy || '');
                                 window.scrollTo({ top: 0, behavior: 'smooth' });
                               }}
-                              className="border border-[#D4D0C8] p-1 hover:bg-[#F7F6F3]"
+                              className="border border-[#E4E4E7] p-1 hover:bg-[#F7F6F3]"
                               title="تعديل"
                             >
                               <Edit3 className="h-3.5 w-3.5" />
@@ -924,7 +924,7 @@ export function AdminOperationsTab({
                               className={`border px-2 py-1 text-[11px] ${
                                 b.allowBranchPriceToggle === true
                                   ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                                  : 'border-[#D4D0C8] text-[#4A4741] hover:bg-[#F7F6F3]'
+                                  : 'border-[#E4E4E7] text-[#4A4741] hover:bg-[#F7F6F3]'
                               }`}
                             >
                               {b.allowBranchPriceToggle === true ? 'سحب صلاحية الأسعار' : 'منح صلاحية الأسعار'}
@@ -932,7 +932,7 @@ export function AdminOperationsTab({
                             <button
                               type="button"
                               onClick={() => handleToggleBranch(b)}
-                              className="border border-[#D4D0C8] px-2 py-1 hover:bg-[#F7F6F3]"
+                              className="border border-[#E4E4E7] px-2 py-1 hover:bg-[#F7F6F3]"
                             >
                               {b.isActive ? 'تعطيل' : 'تفعيل'}
                             </button>
@@ -955,7 +955,7 @@ export function AdminOperationsTab({
               })}
               {branches.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="p-8 text-center text-[#6B6760]">
+                  <td colSpan={7} className="p-8 text-center text-[#71717A]">
                     لا توجد فروع مضافة حتى الآن.
                   </td>
                 </tr>
@@ -968,7 +968,7 @@ export function AdminOperationsTab({
           const targetBranch = branches.find((b) => b.slug === pricingBranchSlug);
           if (!targetBranch) return null;
           return (
-            <div className="space-y-3 border-t-2 border-[#1E1D1B] pt-5">
+            <div className="space-y-3 border-t-2 border-[#18181B] pt-5">
               <div className="flex items-center justify-between">
                 <h4 className="text-sm font-semibold">تعديل أسعار فرع: {targetBranch.name}</h4>
                 <button type="button" onClick={() => setPricingBranchSlug(null)} className="text-xs underline">
@@ -994,32 +994,32 @@ export function AdminOperationsTab({
   if (activeSection === 'customers') {
     return (
       <div className="space-y-5">
-        <form onSubmit={handleAddCustomer} className="grid grid-cols-1 gap-3 border border-[#E2DFD9] bg-white p-5 md:grid-cols-6">
-          <input required placeholder="اسم العميل *" value={cName} onChange={(e) => setCName(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm" />
-          <input required placeholder="رقم الهاتف *" value={cPhone} onChange={(e) => setCPhone(e.target.value)} dir="ltr" className="border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
-          <select value={cGov} onChange={(e) => setCGov(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm">
+        <form onSubmit={handleAddCustomer} className="grid grid-cols-1 gap-3 border border-[#E4E4E7] bg-white p-5 md:grid-cols-6">
+          <input required placeholder="اسم العميل *" value={cName} onChange={(e) => setCName(e.target.value)} className="border border-[#E4E4E7] px-3 py-2 text-sm" />
+          <input required placeholder="رقم الهاتف *" value={cPhone} onChange={(e) => setCPhone(e.target.value)} dir="ltr" className="border border-[#E4E4E7] px-3 py-2 font-mono text-sm" />
+          <select value={cGov} onChange={(e) => setCGov(e.target.value)} className="border border-[#E4E4E7] px-3 py-2 text-sm">
             {IRAQI_GOVERNORATES.map((g) => (
               <option key={g} value={g}>{g}</option>
             ))}
           </select>
-          <input placeholder="العنوان" value={cAddr} onChange={(e) => setCAddr(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm" />
-          <input placeholder="ملاحظات" value={cNotes} onChange={(e) => setCNotes(e.target.value)} className="border border-[#D4D0C8] px-3 py-2 text-sm" />
-          <button type="submit" className="bg-[#1E1D1B] py-2 text-sm font-medium text-white">إضافة عميل</button>
+          <input placeholder="العنوان" value={cAddr} onChange={(e) => setCAddr(e.target.value)} className="border border-[#E4E4E7] px-3 py-2 text-sm" />
+          <input placeholder="ملاحظات" value={cNotes} onChange={(e) => setCNotes(e.target.value)} className="border border-[#E4E4E7] px-3 py-2 text-sm" />
+          <button type="submit" className="bg-[#18181B] py-2 text-sm font-medium text-white">إضافة عميل</button>
         </form>
 
         <div className="relative max-w-md">
-          <Search className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6B6760]" />
+          <Search className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#71717A]" />
           <input
             value={custSearch}
             onChange={(e) => setCustSearch(e.target.value)}
             placeholder="بحث برقم الهاتف، الرمز أو اسم العميل..."
-            className="w-full border border-[#D4D0C8] bg-white py-2 pl-3 pr-9 text-sm"
+            className="w-full border border-[#E4E4E7] bg-white py-2 pl-3 pr-9 text-sm"
           />
         </div>
 
-        <div className="overflow-x-auto border border-[#E2DFD9] bg-white">
+        <div className="overflow-x-auto border border-[#E4E4E7] bg-white">
           <table className="w-full text-right text-xs">
-            <thead className="border-b border-[#E2DFD9] bg-[#FAF9F6] text-[#6B6760]">
+            <thead className="border-b border-[#E4E4E7] bg-[#FAFAFA] text-[#71717A]">
               <tr>
                 <th className="p-3">الرمز</th>
                 <th className="p-3">الاسم</th>
@@ -1030,14 +1030,14 @@ export function AdminOperationsTab({
                 <th className="p-3">التفاصيل</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#E2DFD9]">
+            <tbody className="divide-y divide-[#F4F4F5]">
               {filteredCustomers.map((c) => {
                 const isOpen = expandedCustomerId === c.id;
                 const cleanPhone = c.phone.replace(/\D/g, '');
                 const customerOrders = orders.filter((o) => o.phone.replace(/\D/g, '') === cleanPhone);
                 return (
                   <React.Fragment key={c.id}>
-                    <tr className="hover:bg-[#FAF9F6]">
+                    <tr className="hover:bg-[#FAFAFA]">
                       <td className="p-3 font-mono">{c.customerCode || c.id}</td>
                       <td className="p-3 font-medium">{c.name}</td>
                       <td className="p-3 font-mono" dir="ltr">{c.phone}</td>
@@ -1048,7 +1048,7 @@ export function AdminOperationsTab({
                         <button
                           type="button"
                           onClick={() => setExpandedCustomerId(isOpen ? null : c.id)}
-                          className="flex items-center gap-1 border border-[#D4D0C8] px-2.5 py-1 hover:bg-[#ECEAE4]"
+                          className="flex items-center gap-1 border border-[#E4E4E7] px-2.5 py-1 hover:bg-[#ECEAE4]"
                         >
                           {isOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
                           السجل والملاحظات
@@ -1056,7 +1056,7 @@ export function AdminOperationsTab({
                       </td>
                     </tr>
                     {isOpen && (
-                      <tr className="bg-[#FAF9F6]">
+                      <tr className="bg-[#FAFAFA]">
                         <td colSpan={7} className="p-4">
                           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                             <div>
@@ -1068,32 +1068,32 @@ export function AdminOperationsTab({
                                     setNoteDrafts((prev) => ({ ...prev, [c.id]: e.target.value }))
                                   }
                                   placeholder="أضف ملاحظة حول العميل أو التوصيل..."
-                                  className="flex-1 border border-[#D4D0C8] bg-white px-3 py-1.5 text-xs"
+                                  className="flex-1 border border-[#E4E4E7] bg-white px-3 py-1.5 text-xs"
                                 />
                                 <button
                                   type="button"
                                   onClick={() => handleSaveCustomerNote(c)}
-                                  className="bg-[#1E1D1B] px-3 py-1.5 text-xs text-white"
+                                  className="bg-[#18181B] px-3 py-1.5 text-xs text-white"
                                 >
                                   حفظ
                                 </button>
                               </div>
                               {c.address && (
-                                <p className="mt-2 text-[11px] text-[#6B6760]">العنوان: {c.address}</p>
+                                <p className="mt-2 text-[11px] text-[#71717A]">العنوان: {c.address}</p>
                               )}
                             </div>
                             <div>
                               <p className="mb-2 text-xs font-semibold">الطلبات السابقة ({customerOrders.length})</p>
                               {customerOrders.length === 0 ? (
-                                <p className="text-[11px] text-[#6B6760]">لا توجد طلبات مسجلة بهذا الرقم حتى الآن.</p>
+                                <p className="text-[11px] text-[#71717A]">لا توجد طلبات مسجلة بهذا الرقم حتى الآن.</p>
                               ) : (
                                 <ul className="space-y-1.5 text-[11px]">
                                   {customerOrders.map((o) => (
-                                    <li key={o.id} className="flex items-center justify-between border border-[#E2DFD9] bg-white px-3 py-1.5">
+                                    <li key={o.id} className="flex items-center justify-between border border-[#E4E4E7] bg-white px-3 py-1.5">
                                       <span className="font-mono">{o.orderNumber}</span>
                                       <span>{ORDER_STATUS_LABELS[o.status]}</span>
                                       <span className="font-mono tabular-nums">{o.finalTotal > 0 ? formatIQD(o.finalTotal) : '—'}</span>
-                                      <span className="text-[#6B6760]">{formatDateTime(o.createdAt)}</span>
+                                      <span className="text-[#71717A]">{formatDateTime(o.createdAt)}</span>
                                     </li>
                                   ))}
                                 </ul>
@@ -1108,7 +1108,7 @@ export function AdminOperationsTab({
               })}
               {filteredCustomers.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="p-8 text-center text-[#6B6760]">
+                  <td colSpan={7} className="p-8 text-center text-[#71717A]">
                     لا يوجد عملاء مطابقون للبحث.
                   </td>
                 </tr>
@@ -1125,7 +1125,7 @@ export function AdminOperationsTab({
     return (
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <div className="space-y-5 lg:col-span-5">
-          <form onSubmit={handleSaveAd} className="space-y-3 border border-[#E2DFD9] bg-white p-5">
+          <form onSubmit={handleSaveAd} className="space-y-3 border border-[#E4E4E7] bg-white p-5">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold">{editingAdId ? 'تعديل الإعلان' : 'إضافة إعلان / عرض'}</h3>
               {editingAdId && (
@@ -1134,17 +1134,17 @@ export function AdminOperationsTab({
                 </button>
               )}
             </div>
-            <input required placeholder="عنوان الإعلان" value={adTitle} onChange={(e) => setAdTitle(e.target.value)} className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
-            <input placeholder="وصف مختصر" value={adDesc} onChange={(e) => setAdDesc(e.target.value)} className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
-            <input required placeholder="رابط صورة الإعلان (URL فقط)" value={adImg} onChange={(e) => setAdImg(e.target.value)} dir="ltr" className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
+            <input required placeholder="عنوان الإعلان" value={adTitle} onChange={(e) => setAdTitle(e.target.value)} className="w-full border border-[#E4E4E7] px-3 py-2 text-sm" />
+            <input placeholder="وصف مختصر" value={adDesc} onChange={(e) => setAdDesc(e.target.value)} className="w-full border border-[#E4E4E7] px-3 py-2 text-sm" />
+            <input required placeholder="رابط صورة الإعلان (URL فقط)" value={adImg} onChange={(e) => setAdImg(e.target.value)} dir="ltr" className="w-full border border-[#E4E4E7] px-3 py-2 text-sm" />
             {previewAdUrl && (
-              <div className="overflow-hidden border border-[#E2DFD9] bg-[#FAF9F6]">
+              <div className="overflow-hidden border border-[#E4E4E7] bg-[#FAFAFA]">
                 <SafeImage src={previewAdUrl} alt={adTitle || 'معاينة الإعلان'} className="h-28 w-full object-cover" />
               </div>
             )}
-            <input placeholder="رابط عند الضغط (اختياري)" value={adLink} onChange={(e) => setAdLink(e.target.value)} dir="ltr" className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
+            <input placeholder="رابط عند الضغط (اختياري)" value={adLink} onChange={(e) => setAdLink(e.target.value)} dir="ltr" className="w-full border border-[#E4E4E7] px-3 py-2 text-sm" />
             <div className="grid grid-cols-3 gap-2">
-              <select value={adPlace} onChange={(e) => setAdPlace(e.target.value as AdPlacement)} className="col-span-2 border border-[#D4D0C8] px-3 py-2 text-sm">
+              <select value={adPlace} onChange={(e) => setAdPlace(e.target.value as AdPlacement)} className="col-span-2 border border-[#E4E4E7] px-3 py-2 text-sm">
                 {Object.entries(AD_PLACEMENT_LABELS).map(([k, label]) => (
                   <option key={k} value={k}>{label}</option>
                 ))}
@@ -1156,47 +1156,47 @@ export function AdminOperationsTab({
                 onChange={(e) => setAdSortOrder(parseNumInput(e.target.value))}
                 placeholder="ترتيب العرض"
                 title="ترتيب العرض"
-                className="border border-[#D4D0C8] px-3 py-2 font-mono text-sm"
+                className="border border-[#E4E4E7] px-3 py-2 font-mono text-sm"
               />
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className="mb-1 block text-[11px] text-[#6B6760]">تاريخ البدء (اختياري)</label>
-                <input type="date" value={adStartDate} onChange={(e) => setAdStartDate(e.target.value)} className="w-full border border-[#D4D0C8] px-2.5 py-1.5 font-mono text-xs" />
+                <label className="mb-1 block text-[11px] text-[#71717A]">تاريخ البدء (اختياري)</label>
+                <input type="date" value={adStartDate} onChange={(e) => setAdStartDate(e.target.value)} className="w-full border border-[#E4E4E7] px-2.5 py-1.5 font-mono text-xs" />
               </div>
               <div>
-                <label className="mb-1 block text-[11px] text-[#6B6760]">تاريخ الانتهاء (اختياري)</label>
-                <input type="date" value={adEndDate} onChange={(e) => setAdEndDate(e.target.value)} className="w-full border border-[#D4D0C8] px-2.5 py-1.5 font-mono text-xs" />
+                <label className="mb-1 block text-[11px] text-[#71717A]">تاريخ الانتهاء (اختياري)</label>
+                <input type="date" value={adEndDate} onChange={(e) => setAdEndDate(e.target.value)} className="w-full border border-[#E4E4E7] px-2.5 py-1.5 font-mono text-xs" />
               </div>
             </div>
             <label className="flex items-center gap-2 text-xs">
               <input type="checkbox" checked={adShowBranches} onChange={(e) => setAdShowBranches(e.target.checked)} />
               إظهار الإعلان داخل روابط الفروع أيضاً
             </label>
-            <button type="submit" className="w-full bg-[#1E1D1B] py-2 text-sm font-medium text-white">
+            <button type="submit" className="w-full bg-[#18181B] py-2 text-sm font-medium text-white">
               {editingAdId ? 'حفظ تعديلات الإعلان' : 'نشر الإعلان'}
             </button>
           </form>
 
-          <form onSubmit={handleAddDiscount} className="space-y-3 border border-[#E2DFD9] bg-white p-5">
+          <form onSubmit={handleAddDiscount} className="space-y-3 border border-[#E4E4E7] bg-white p-5">
             <h3 className="text-sm font-semibold">إضافة رمز خصم</h3>
-            <input required placeholder="مثال: WELCOME10" value={discCode} onChange={(e) => setDiscCode(e.target.value)} dir="ltr" className="w-full border border-[#D4D0C8] px-3 py-2 font-mono text-sm uppercase" />
+            <input required placeholder="مثال: WELCOME10" value={discCode} onChange={(e) => setDiscCode(e.target.value)} dir="ltr" className="w-full border border-[#E4E4E7] px-3 py-2 font-mono text-sm uppercase" />
             <div className="grid grid-cols-2 gap-2">
-              <select value={discType} onChange={(e) => setDiscType(e.target.value as 'percent' | 'fixed')} className="border border-[#D4D0C8] px-3 py-2 text-sm">
+              <select value={discType} onChange={(e) => setDiscType(e.target.value as 'percent' | 'fixed')} className="border border-[#E4E4E7] px-3 py-2 text-sm">
                 <option value="percent">نسبة مئوية (%)</option>
                 <option value="fixed">مبلغ ثابت (IQD)</option>
               </select>
-              <input type="number" min={1} placeholder={discType === 'percent' ? 'النسبة %' : 'المبلغ IQD'} value={numInputValue(discVal)} onChange={(e) => setDiscVal(parseNumInput(e.target.value))} className="border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
+              <input type="number" min={1} placeholder={discType === 'percent' ? 'النسبة %' : 'المبلغ IQD'} value={numInputValue(discVal)} onChange={(e) => setDiscVal(parseNumInput(e.target.value))} className="border border-[#E4E4E7] px-3 py-2 font-mono text-sm" />
             </div>
-            <button type="submit" className="w-full border border-[#1E1D1B] py-2 text-sm">حفظ رمز الخصم</button>
+            <button type="submit" className="w-full border border-[#18181B] py-2 text-sm">حفظ رمز الخصم</button>
           </form>
         </div>
 
         <div className="space-y-4 lg:col-span-7">
-          <div className="divide-y divide-[#E2DFD9] border border-[#E2DFD9] bg-white">
+          <div className="divide-y divide-[#F4F4F5] border border-[#E4E4E7] bg-white">
             <div className="flex items-center justify-between px-4 py-3">
               <span className="text-sm font-semibold">الإعلانات والعروض ({ads.length})</span>
-              <span className="text-[11px] text-[#6B6760]">
+              <span className="text-[11px] text-[#71717A]">
                 الحالة العامة: {settings.adsEnabled !== false ? 'مفعّلة' : 'موقوفة من الإعدادات'}
               </span>
             </div>
@@ -1206,11 +1206,11 @@ export function AdminOperationsTab({
                   <SafeImage src={a.imageUrl} alt={a.title} className="h-14 w-20 shrink-0 object-cover bg-[#ECEAE4]" />
                   <div className="min-w-0">
                     <p className="truncate font-semibold">{a.title}</p>
-                    <p className="text-[#6B6760]">
+                    <p className="text-[#71717A]">
                       {AD_PLACEMENT_LABELS[a.placement]} · ترتيب: {a.sortOrder} · {a.isActive ? 'فعال' : 'مخفي'}
                     </p>
                     {(a.startDate || a.endDate) && (
-                      <p className="font-mono text-[11px] text-[#6B6760]" dir="ltr">
+                      <p className="font-mono text-[11px] text-[#71717A]" dir="ltr">
                         {a.startDate || '...'} → {a.endDate || '...'}
                       </p>
                     )}
@@ -1231,7 +1231,7 @@ export function AdminOperationsTab({
                       setAdSortOrder(a.sortOrder);
                       setAdShowBranches(a.showInBranches);
                     }}
-                    className="border border-[#D4D0C8] p-1.5"
+                    className="border border-[#E4E4E7] p-1.5"
                     title="تعديل"
                   >
                     <Edit3 className="h-3.5 w-3.5" />
@@ -1243,7 +1243,7 @@ export function AdminOperationsTab({
                       schedulePublicCatalogRebuild();
                       await onRefresh();
                     }}
-                    className="border border-[#D4D0C8] px-2.5 py-1"
+                    className="border border-[#E4E4E7] px-2.5 py-1"
                   >
                     {a.isActive ? 'إخفاء' : 'إظهار'}
                   </button>
@@ -1262,11 +1262,11 @@ export function AdminOperationsTab({
               </div>
             ))}
             {ads.length === 0 && (
-              <p className="p-8 text-center text-xs text-[#6B6760]">لا توجد إعلانات مسجلة بعد.</p>
+              <p className="p-8 text-center text-xs text-[#71717A]">لا توجد إعلانات مسجلة بعد.</p>
             )}
           </div>
 
-          <div className="divide-y divide-[#E2DFD9] border border-[#E2DFD9] bg-white">
+          <div className="divide-y divide-[#F4F4F5] border border-[#E4E4E7] bg-white">
             <div className="px-4 py-3 text-sm font-semibold">رموز الخصم ({discounts.length})</div>
             {discounts.map((d) => (
               <div key={d.id} className="flex items-center justify-between px-4 py-3 text-xs">
@@ -1306,17 +1306,17 @@ export function AdminOperationsTab({
     return (
       <div className="space-y-4">
         <div className="relative max-w-md">
-          <Search className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6B6760]" />
+          <Search className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#71717A]" />
           <input
             value={auditSearch}
             onChange={(e) => setAuditSearch(e.target.value)}
             placeholder="بحث في السجل (المستخدم، العملية، المجموعة، المعرّف)..."
-            className="w-full border border-[#D4D0C8] bg-white py-2 pl-3 pr-9 text-sm"
+            className="w-full border border-[#E4E4E7] bg-white py-2 pl-3 pr-9 text-sm"
           />
         </div>
-        <div className="overflow-x-auto border border-[#E2DFD9] bg-white">
+        <div className="overflow-x-auto border border-[#E4E4E7] bg-white">
           <table className="w-full text-right text-xs">
-            <thead className="border-b border-[#E2DFD9] bg-[#FAF9F6] text-[#6B6760]">
+            <thead className="border-b border-[#E4E4E7] bg-[#FAFAFA] text-[#71717A]">
               <tr>
                 <th className="p-3">التاريخ والوقت</th>
                 <th className="p-3">المستخدم</th>
@@ -1327,23 +1327,23 @@ export function AdminOperationsTab({
                 <th className="p-3">التغيير (قبل ← بعد)</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#E2DFD9]">
+            <tbody className="divide-y divide-[#F4F4F5]">
               {filteredAuditLogs.map((l) => (
                 <tr key={l.id}>
                   <td className="p-3 font-mono text-[11px] whitespace-nowrap">{formatDateTime(l.createdAt)}</td>
                   <td className="p-3 font-mono text-[11px]" dir="ltr">{l.actorEmail}</td>
                   <td className="p-3">{l.actorRole}</td>
                   <td className="p-3 font-mono text-[11px]" dir="ltr">{l.action}</td>
-                  <td className="p-3 font-mono text-[11px] text-[#6B6760]" dir="ltr">{l.targetCollection}/{l.targetId}</td>
+                  <td className="p-3 font-mono text-[11px] text-[#71717A]" dir="ltr">{l.targetCollection}/{l.targetId}</td>
                   <td className="p-3">{l.summary}</td>
-                  <td className="p-3 font-mono text-[10px] text-[#6B6760]" dir="ltr">
+                  <td className="p-3 font-mono text-[10px] text-[#71717A]" dir="ltr">
                     {l.previousValue || l.newValue ? `${l.previousValue || '—'} → ${l.newValue || '—'}` : '—'}
                   </td>
                 </tr>
               ))}
               {filteredAuditLogs.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="p-8 text-center text-[#6B6760]">
+                  <td colSpan={7} className="p-8 text-center text-[#71717A]">
                     لا توجد سجلات مطابقة.
                   </td>
                 </tr>
@@ -1363,7 +1363,7 @@ export function AdminOperationsTab({
   return (
     <form onSubmit={handleSaveSettings} className="max-w-5xl space-y-6">
       {actorRole !== 'root_owner' ? (
-        <div className="rounded-xl border border-[#D4D0C8] bg-[#FAF9F6] p-5 text-xs leading-relaxed text-[#4A4741]">
+        <div className="rounded-xl border border-[#E4E4E7] bg-[#FAFAFA] p-5 text-xs leading-relaxed text-[#4A4741]">
           <p className="text-sm font-semibold text-[#171717]">إعدادات المتجر الرئيسية — صلاحية المبرمج فقط</p>
           <p className="mt-1">
             التحكم بالأسعار والمنتجات والطلبات والإعلانات والهوية والشعار والألوان وروابط التواصل محصور بحساب المبرمج الأعلى فقط.
@@ -1373,11 +1373,11 @@ export function AdminOperationsTab({
       ) : (
         <>
       {/* Live Instant Operational Switches */}
-      <div className="rounded-xl border border-[#1E1D1B]/15 bg-white p-6 shadow-sm">
+      <div className="rounded-xl border border-[#18181B]/15 bg-white p-6 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#ECEAE4] pb-4">
           <div>
             <h3 className="font-display text-2xl font-bold">إعدادات المتجر الرئيسية</h3>
-            <p className="mt-1 text-xs text-[#6B6760]">
+            <p className="mt-1 text-xs text-[#71717A]">
               المفاتيح التالية تُحفظ وتُطبّق فوراً على جميع شاشات العملاء بدون إعادة تحميل (Refresh).
             </p>
           </div>
@@ -1389,10 +1389,10 @@ export function AdminOperationsTab({
         </div>
 
         <div className="mt-5 space-y-3">
-          <div className="flex items-center justify-between gap-4 rounded-xl border border-[#E2DFD9] bg-[#FAF9F6] p-4">
+          <div className="flex items-center justify-between gap-4 rounded-xl border border-[#E4E4E7] bg-[#FAFAFA] p-4">
             <div>
               <p className="text-sm font-semibold">إظهار الأسعار في المتجر الرئيسي</p>
-              <p className="mt-0.5 text-xs text-[#6B6760]">
+              <p className="mt-0.5 text-xs text-[#71717A]">
                 عند الإيقاف تختفي الأسعار والسلة فوراً من المتجر الرئيسي وتُقطع اشتراكات الأسعار أمنياً، ويتحوّل كل منتج للاستفسار عبر واتساب ({sDraft.whatsappNumber || '07737734961'}).
               </p>
             </div>
@@ -1433,7 +1433,7 @@ export function AdminOperationsTab({
             ].map((sw) => (
               <div
                 key={sw.key}
-                className="flex items-center justify-between gap-2 rounded-xl border border-[#E2DFD9] bg-[#FAF9F6] p-3.5"
+                className="flex items-center justify-between gap-2 rounded-xl border border-[#E4E4E7] bg-[#FAFAFA] p-3.5"
               >
                 <span className="text-xs font-medium text-[#171717]">{sw.label}</span>
                 <button
@@ -1443,7 +1443,7 @@ export function AdminOperationsTab({
                   disabled={liveToggleBusy === sw.key}
                   onClick={() => void handleInstantToggle(sw.key, !sw.value, sw.label)}
                   className={`relative h-6 w-11 shrink-0 rounded-full transition-colors disabled:opacity-50 ${
-                    sw.value ? 'bg-[#1E1D1B]' : 'bg-[#C9C4BB]'
+                    sw.value ? 'bg-[#18181B]' : 'bg-[#C9C4BB]'
                   }`}
                 >
                   <span
@@ -1459,7 +1459,7 @@ export function AdminOperationsTab({
       </div>
 
       {/* Hero Banner Live Settings */}
-      <div className="space-y-4 rounded-xl border border-[#E2DFD9] bg-white p-6 shadow-sm">
+      <div className="space-y-4 rounded-xl border border-[#E4E4E7] bg-white p-6 shadow-sm">
         <h4 className="text-sm font-semibold text-[#171717]">إعدادات الواجهة الأمامية (Hero Banner)</h4>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
@@ -1468,7 +1468,7 @@ export function AdminOperationsTab({
               value={sDraft.heroTitle || ''}
               onChange={(e) => updateDraft((d) => ({ ...d, heroTitle: e.target.value }))}
               placeholder="فخامة الحجر والبورسلان في مساحة معمارية واحدة"
-              className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 text-sm"
+              className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm"
             />
           </div>
           <div>
@@ -1477,7 +1477,7 @@ export function AdminOperationsTab({
               value={sDraft.heroCtaText || ''}
               onChange={(e) => updateDraft((d) => ({ ...d, heroCtaText: e.target.value }))}
               placeholder="تصفح المجموعات"
-              className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 text-sm"
+              className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm"
             />
           </div>
           <div className="sm:col-span-2">
@@ -1486,7 +1486,7 @@ export function AdminOperationsTab({
               value={sDraft.heroSubtitle || ''}
               onChange={(e) => updateDraft((d) => ({ ...d, heroSubtitle: e.target.value }))}
               placeholder="نخبة السيراميك والبورسلان الإيطالي والإسباني للمشاريع السكنية والتجارية."
-              className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 text-sm"
+              className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm"
             />
           </div>
           <div className="sm:col-span-2">
@@ -1496,10 +1496,10 @@ export function AdminOperationsTab({
               onChange={(e) => updateDraft((d) => ({ ...d, heroImageUrl: e.target.value }))}
               dir="ltr"
               placeholder="https://example.com/showroom-hero.jpg"
-              className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 text-sm"
+              className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm"
             />
             {previewHeroUrl && (
-              <div className="mt-2 overflow-hidden rounded-lg border border-[#E2DFD9]">
+              <div className="mt-2 overflow-hidden rounded-lg border border-[#E4E4E7]">
                 <SafeImage src={previewHeroUrl} alt="معاينة الواجهة" className="h-28 w-full object-cover" />
               </div>
             )}
@@ -1508,24 +1508,24 @@ export function AdminOperationsTab({
       </div>
 
       {/* Brand Identity & Logo */}
-      <div className="space-y-4 rounded-xl border border-[#E2DFD9] bg-white p-6 shadow-sm">
+      <div className="space-y-4 rounded-xl border border-[#E4E4E7] bg-white p-6 shadow-sm">
         <h4 className="text-sm font-semibold text-[#171717]">الهوية والتواصل</h4>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
             <label className="mb-1 block text-xs font-medium">اسم المعرض</label>
-            <input value={sDraft.storeName} onChange={(e) => updateDraft((d) => ({ ...d, storeName: e.target.value }))} className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 text-sm" />
+            <input value={sDraft.storeName} onChange={(e) => updateDraft((d) => ({ ...d, storeName: e.target.value }))} className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm" />
           </div>
           <div>
             <label className="mb-1 block text-xs font-medium">الشعار الفرعي (Tagline)</label>
-            <input value={sDraft.storeTagline || ''} onChange={(e) => updateDraft((d) => ({ ...d, storeTagline: e.target.value }))} className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 text-sm" />
+            <input value={sDraft.storeTagline || ''} onChange={(e) => updateDraft((d) => ({ ...d, storeTagline: e.target.value }))} className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm" />
           </div>
           <div>
             <label className="mb-1 block text-xs font-medium">رابط الشعار (URL فقط)</label>
-            <input value={sDraft.logoUrl || ''} onChange={(e) => updateDraft((d) => ({ ...d, logoUrl: e.target.value }))} dir="ltr" placeholder="https://example.com/logo.png" className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 text-sm" />
+            <input value={sDraft.logoUrl || ''} onChange={(e) => updateDraft((d) => ({ ...d, logoUrl: e.target.value }))} dir="ltr" placeholder="https://example.com/logo.png" className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm" />
             {previewLogoUrl && (
-              <div className="mt-2 inline-flex items-center gap-2 rounded-lg border border-[#E2DFD9] bg-[#FAF9F6] p-2">
+              <div className="mt-2 inline-flex items-center gap-2 rounded-lg border border-[#E4E4E7] bg-[#FAFAFA] p-2">
                 <SafeImage src={previewLogoUrl} alt="معاينة الشعار" className="h-10 w-10 object-contain" />
-                <span className="text-[11px] text-[#6B6760]">معاينة الشعار</span>
+                <span className="text-[11px] text-[#71717A]">معاينة الشعار</span>
               </div>
             )}
           </div>
@@ -1536,13 +1536,13 @@ export function AdminOperationsTab({
                 type="color"
                 value={safeAccent}
                 onChange={(e) => updateDraft((d) => ({ ...d, accentColor: e.target.value }))}
-                className="h-9 w-12 cursor-pointer rounded border border-[#D4D0C8] bg-white p-0.5"
+                className="h-9 w-12 cursor-pointer rounded border border-[#E4E4E7] bg-white p-0.5"
               />
               <input
                 value={sDraft.accentColor || '#1E1D1B'}
                 onChange={(e) => updateDraft((d) => ({ ...d, accentColor: e.target.value }))}
                 dir="ltr"
-                className="w-28 rounded-lg border border-[#D4D0C8] px-2.5 py-2 font-mono text-xs"
+                className="w-28 rounded-lg border border-[#E4E4E7] px-2.5 py-2 font-mono text-xs"
               />
               <div className="flex flex-wrap gap-1">
                 {ACCENT_PRESETS.map((preset) => (
@@ -1551,7 +1551,7 @@ export function AdminOperationsTab({
                     type="button"
                     title={preset.label}
                     onClick={() => updateDraft((d) => ({ ...d, accentColor: preset.hex }))}
-                    className="rounded border border-[#D4D0C8] px-2 py-1 text-[10px] hover:bg-[#FAF9F6]"
+                    className="rounded border border-[#E4E4E7] px-2 py-1 text-[10px] hover:bg-[#FAFAFA]"
                   >
                     {preset.label}
                   </button>
@@ -1564,18 +1564,18 @@ export function AdminOperationsTab({
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <div>
             <label className="mb-1 block text-xs font-medium">رقم واتساب الاستفسار</label>
-            <input value={sDraft.whatsappNumber} onChange={(e) => updateDraft((d) => ({ ...d, whatsappNumber: e.target.value }))} dir="ltr" className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
+            <input value={sDraft.whatsappNumber} onChange={(e) => updateDraft((d) => ({ ...d, whatsappNumber: e.target.value }))} dir="ltr" className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 font-mono text-sm" />
           </div>
           <div>
             <label className="mb-1 block text-xs font-medium">رقم الهاتف</label>
-            <input value={sDraft.phone || ''} onChange={(e) => updateDraft((d) => ({ ...d, phone: e.target.value }))} dir="ltr" className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 font-mono text-sm" />
+            <input value={sDraft.phone || ''} onChange={(e) => updateDraft((d) => ({ ...d, phone: e.target.value }))} dir="ltr" className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 font-mono text-sm" />
           </div>
           <div>
             <label className="mb-1 block text-xs font-medium">العملة</label>
             <select
               value={sDraft.currency || 'IQD'}
               onChange={(e) => updateDraft((d) => ({ ...d, currency: e.target.value }))}
-              className="w-full rounded-lg border border-[#D4D0C8] bg-white px-3 py-2 text-sm"
+              className="w-full rounded-lg border border-[#E4E4E7] bg-white px-3 py-2 text-sm"
             >
               <option value="IQD">دينار عراقي (IQD)</option>
               <option value="USD">دولار أمريكي (USD)</option>
@@ -1586,7 +1586,7 @@ export function AdminOperationsTab({
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
             <label className="mb-1 block text-xs font-medium">العنوان النصي</label>
-            <input value={sDraft.address || ''} onChange={(e) => updateDraft((d) => ({ ...d, address: e.target.value }))} className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 text-sm" />
+            <input value={sDraft.address || ''} onChange={(e) => updateDraft((d) => ({ ...d, address: e.target.value }))} className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm" />
           </div>
           <div>
             <label className="mb-1 block text-xs font-medium">أوقات العمل</label>
@@ -1594,21 +1594,21 @@ export function AdminOperationsTab({
               value={sDraft.workingHours || ''}
               onChange={(e) => updateDraft((d) => ({ ...d, workingHours: e.target.value }))}
               placeholder="السبت – الخميس · 9:00 صباحاً – 8:00 مساءً"
-              className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 text-sm"
+              className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm"
             />
           </div>
           <div>
             <label className="mb-1 block text-xs font-medium">رابط الموقع الجغرافي (Google Maps URL)</label>
-            <input value={sDraft.mapUrl || ''} onChange={(e) => updateDraft((d) => ({ ...d, mapUrl: e.target.value }))} dir="ltr" placeholder="https://maps.google.com/..." className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 text-sm" />
+            <input value={sDraft.mapUrl || ''} onChange={(e) => updateDraft((d) => ({ ...d, mapUrl: e.target.value }))} dir="ltr" placeholder="https://maps.google.com/..." className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm" />
           </div>
           <div className="grid grid-cols-2 gap-2">
             <div>
               <label className="mb-1 block text-xs font-medium">إنستغرام</label>
-              <input value={sDraft.instagramUrl || ''} onChange={(e) => updateDraft((d) => ({ ...d, instagramUrl: e.target.value }))} dir="ltr" placeholder="https://instagram.com/..." className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 text-sm" />
+              <input value={sDraft.instagramUrl || ''} onChange={(e) => updateDraft((d) => ({ ...d, instagramUrl: e.target.value }))} dir="ltr" placeholder="https://instagram.com/..." className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm" />
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium">فيسبوك</label>
-              <input value={sDraft.facebookUrl || ''} onChange={(e) => updateDraft((d) => ({ ...d, facebookUrl: e.target.value }))} dir="ltr" placeholder="https://facebook.com/..." className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 text-sm" />
+              <input value={sDraft.facebookUrl || ''} onChange={(e) => updateDraft((d) => ({ ...d, facebookUrl: e.target.value }))} dir="ltr" placeholder="https://facebook.com/..." className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm" />
             </div>
           </div>
         </div>
@@ -1617,7 +1617,7 @@ export function AdminOperationsTab({
       )}
 
       {/* Delivery, Accounting, Stock Threshold & Invoices (Allowed for main_admin & root_owner) */}
-      <div className="space-y-4 rounded-xl border border-[#E2DFD9] bg-white p-6 shadow-sm">
+      <div className="space-y-4 rounded-xl border border-[#E4E4E7] bg-white p-6 shadow-sm">
         <h4 className="text-sm font-semibold text-[#171717]">إعدادات التوصيل والفواتير والمخزون</h4>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
@@ -1628,7 +1628,7 @@ export function AdminOperationsTab({
               placeholder="مثال: 15000 (اتركه فارغاً للمجاني)"
               value={numInputValue(sDraft.deliveryFee ?? 0)}
               onChange={(e) => updateDraft((d) => ({ ...d, deliveryFee: Math.max(0, parseNumInput(e.target.value)) }))}
-              className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 font-mono text-sm"
+              className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 font-mono text-sm"
             />
           </div>
           <div>
@@ -1639,7 +1639,7 @@ export function AdminOperationsTab({
               placeholder="مثال: 20"
               value={numInputValue(sDraft.lowStockThreshold ?? 0)}
               onChange={(e) => updateDraft((d) => ({ ...d, lowStockThreshold: Math.max(0, Math.round(parseNumInput(e.target.value))) }))}
-              className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 font-mono text-sm"
+              className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 font-mono text-sm"
             />
           </div>
         </div>
@@ -1650,37 +1650,37 @@ export function AdminOperationsTab({
             value={sDraft.invoiceFooterNote || ''}
             onChange={(e) => updateDraft((d) => ({ ...d, invoiceFooterNote: e.target.value }))}
             placeholder="شكراً لتعاملكم معنا — يرجى مراجعة البضاعة عند الاستلام."
-            className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 text-sm"
+            className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm"
           />
         </div>
       </div>
 
       {/* Descriptions & Policies */}
-      <div className="space-y-4 rounded-xl border border-[#E2DFD9] bg-white p-6 shadow-sm">
+      <div className="space-y-4 rounded-xl border border-[#E4E4E7] bg-white p-6 shadow-sm">
         <h4 className="text-sm font-semibold text-[#171717]">الوصف والسياسات</h4>
         <div>
           <label className="mb-1 block text-xs font-medium">وصف المعرض</label>
-          <textarea rows={2} value={sDraft.description || ''} onChange={(e) => updateDraft((d) => ({ ...d, description: e.target.value }))} className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 text-sm" />
+          <textarea rows={2} value={sDraft.description || ''} onChange={(e) => updateDraft((d) => ({ ...d, description: e.target.value }))} className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm" />
         </div>
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
           <div>
             <label className="mb-1 block text-xs font-medium">سياسة التوصيل</label>
-            <textarea rows={3} value={sDraft.deliveryPolicy || ''} onChange={(e) => updateDraft((d) => ({ ...d, deliveryPolicy: e.target.value }))} className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 text-xs" />
+            <textarea rows={3} value={sDraft.deliveryPolicy || ''} onChange={(e) => updateDraft((d) => ({ ...d, deliveryPolicy: e.target.value }))} className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-xs" />
           </div>
           <div>
             <label className="mb-1 block text-xs font-medium">سياسة الاستبدال</label>
-            <textarea rows={3} value={sDraft.exchangePolicy || ''} onChange={(e) => updateDraft((d) => ({ ...d, exchangePolicy: e.target.value }))} className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 text-xs" />
+            <textarea rows={3} value={sDraft.exchangePolicy || ''} onChange={(e) => updateDraft((d) => ({ ...d, exchangePolicy: e.target.value }))} className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-xs" />
           </div>
           <div>
             <label className="mb-1 block text-xs font-medium">سياسة الإرجاع</label>
-            <textarea rows={3} value={sDraft.returnPolicy || ''} onChange={(e) => updateDraft((d) => ({ ...d, returnPolicy: e.target.value }))} className="w-full rounded-lg border border-[#D4D0C8] px-3 py-2 text-xs" />
+            <textarea rows={3} value={sDraft.returnPolicy || ''} onChange={(e) => updateDraft((d) => ({ ...d, returnPolicy: e.target.value }))} className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-xs" />
           </div>
         </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-3">
-        <button type="submit" className="rounded-xl bg-[#1E1D1B] px-8 py-3 text-sm font-medium text-white shadow-sm transition hover:bg-[#35332E]">
+        <button type="submit" className="rounded-xl bg-[#18181B] px-8 py-3 text-sm font-medium text-white shadow-sm transition hover:bg-[#27272A]">
           حفظ جميع الإعدادات
         </button>
         <button
@@ -1710,7 +1710,7 @@ export function AdminOperationsTab({
               setSDraft(settings);
               setSettingsDirty(false);
             }}
-            className="rounded-xl border border-[#D4D0C8] bg-white px-5 py-3 text-xs font-medium hover:bg-[#F7F6F3]"
+            className="rounded-xl border border-[#E4E4E7] bg-white px-5 py-3 text-xs font-medium hover:bg-[#F7F6F3]"
           >
             إلغاء التعديلات غير المحفوظة
           </button>

@@ -84,7 +84,7 @@ function verifyVaultToken(token: string): { uid: string; email: string; exp: num
 
 async function verifyRootFirebaseIdToken(
   req: express.Request
-): Promise<{ uid: string; email: string; idToken: string } | null> {
+): Promise<{ uid: string; email: string; idToken: string; authTime: number } | null> {
   const authHeader = req.headers.authorization || '';
   if (!authHeader.startsWith('Bearer ')) return null;
   const idToken = authHeader.slice(7).trim();
@@ -97,8 +97,9 @@ async function verifyRootFirebaseIdToken(
     const email = typeof payload.email === 'string' ? payload.email.toLowerCase() : '';
     const emailVerified = payload.email_verified === true;
     const uid = typeof payload.sub === 'string' ? payload.sub : '';
+    const authTime = typeof payload.auth_time === 'number' ? payload.auth_time : 0;
     if (!uid || !emailVerified || email !== ROOT_OWNER_EMAIL) return null;
-    return { uid, email, idToken };
+    return { uid, email, idToken, authTime };
   } catch {
     return null;
   }
@@ -314,6 +315,42 @@ app.post('/api/owner/change-code', async (req, res) => {
   } catch (err) {
     console.error('Change code error:', err);
     res.status(500).json({ error: 'تعذر تحديث رمز الدخول الدائم.' });
+  }
+});
+
+// Reset forgotten persistent Root Owner access code via fresh step-up re-authentication (auth_time <= 5 min)
+app.post('/api/owner/reset-code', async (req, res) => {
+  const identity = await verifyRootFirebaseIdToken(req);
+  if (!identity) {
+    res.status(403).json({ error: 'غير مصرح. يرجى تسجيل الدخول بحساب المبرمج الموثّق أولاً.' });
+    return;
+  }
+  const envCode = (process.env.ROOT_OWNER_ACCESS_CODE || '').trim();
+  if (envCode.length > 0) {
+    res.status(409).json({ error: 'الرمز الحالي مُدار عبر متغير بيئة ROOT_OWNER_ACCESS_CODE.' });
+    return;
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (!identity.authTime || nowSec - identity.authTime > 300 || identity.authTime > nowSec + 60) {
+    res.status(401).json({ error: 'يرجى تأكيد كلمة مرور حسابك مجدداً قبل إعادة تعيين رمز الدخول.' });
+    return;
+  }
+
+  const newCode = typeof req.body?.newCode === 'string' ? req.body.newCode.trim() : '';
+  if (newCode.length < 6 || newCode.length > 64) {
+    res.status(400).json({ error: 'يجب أن يتراوح الرمز الجديد بين 6 و 64 حرفاً.' });
+    return;
+  }
+
+  try {
+    const nextHash = hashCode(newCode);
+    await writeStoredPasscodeToFirestore(identity.idToken, nextHash);
+    const vaultToken = signVaultToken(identity.uid, identity.email);
+    res.json({ ok: true, vaultToken });
+  } catch (err) {
+    console.error('Reset code error:', err);
+    res.status(500).json({ error: 'تعذر إعادة تعيين رمز الدخول الدائم.' });
   }
 });
 
