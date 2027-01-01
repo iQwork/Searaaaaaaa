@@ -2,6 +2,10 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { deleteDoc, doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { Edit3, QrCode, Search, Trash2, ChevronDown, ChevronUp } from 'lucide-react';
 import { db, writeAuditLog } from '../../firebase';
+import {
+  rebuildAllCaches,
+  schedulePublicCatalogRebuild,
+} from '../../services/catalogCacheService';
 import type {
   AdPlacement,
   AdvertisementRecord,
@@ -145,6 +149,7 @@ export function AdminOperationsTab({
   const [sDraft, setSDraft] = useState<SystemSettingsRecord>(settings);
   const [settingsDirty, setSettingsDirty] = useState(false);
   const [liveToggleBusy, setLiveToggleBusy] = useState<string | null>(null);
+  const [cacheBusy, setCacheBusy] = useState(false);
 
   useEffect(() => {
     if (!settingsDirty) {
@@ -304,6 +309,15 @@ export function AdminOperationsTab({
         });
         onNotify(`تم تحديث بيانات ${brandingFields.displayLabel} /branch/${editingBranchSlug}`);
       } else {
+        if (actorRole !== 'root_owner') {
+          onNotify('إنشاء الفروع الجديدة وتحديد عددها وحساباتها من صلاحية المبرمج فقط.');
+          return;
+        }
+        const maxAllowed = Math.max(1, Number(settings.maxBranches ?? 20));
+        if (branches.length >= maxAllowed) {
+          onNotify(`تم الوصول للحد الأقصى للفروع (${maxAllowed}). عدّل الحد من بوابة المبرمج.`);
+          return;
+        }
         const slug = sanitizeDocId(bSlug, 'branch');
         await setDoc(doc(db, 'branches', slug), {
           slug,
@@ -385,7 +399,10 @@ export function AdminOperationsTab({
   };
 
   const handleDeleteBranch = async (b: BranchRecord) => {
-    if (!canManageBranches && actorRole !== 'root_owner') return;
+    if (actorRole !== 'root_owner') {
+      onNotify('حذف الفروع من صلاحية المبرمج فقط.');
+      return;
+    }
     if (!window.confirm(`حذف "${b.name}" نهائياً؟`)) return;
     await deleteDoc(doc(db, 'branches', b.slug));
     await writeAuditLog({
@@ -525,6 +542,7 @@ export function AdminOperationsTab({
         onNotify('تم نشر الإعلان.');
       }
       resetAdForm();
+      schedulePublicCatalogRebuild();
       await onRefresh();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'فشل حفظ الإعلان.');
@@ -646,11 +664,20 @@ export function AdminOperationsTab({
   if (activeSection === 'branches') {
     return (
       <div className="space-y-6">
-        {canManageBranches && (
+        {actorRole !== 'root_owner' && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border border-[#D4D0C8] bg-[#FAF9F6] px-4 py-3 text-xs text-[#4A4741]">
+            <span>
+              عدد الفروع المسموح به: <strong className="font-mono">{branches.length} / {Math.max(1, Number(settings.maxBranches ?? 20))}</strong>
+            </span>
+            <span className="text-[#6B6760]">إنشاء أو حذف الفروع وإدارة حساباتها من صلاحية المبرمج فقط.</span>
+          </div>
+        )}
+
+        {canManageBranches && (actorRole === 'root_owner' || Boolean(editingBranchSlug)) && (
           <form onSubmit={handleSaveBranch} className="space-y-3 border border-[#E2DFD9] bg-white p-5">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold">
-                {editingBranchSlug ? `تعديل الفرع: /branch/${editingBranchSlug}` : 'إضافة فرع جديد'}
+                {editingBranchSlug ? `تعديل واجهة المبيعات: /branch/${editingBranchSlug}` : 'إضافة فرع جديد'}
               </h3>
               {editingBranchSlug && (
                 <button type="button" onClick={resetBranchForm} className="text-xs underline">
@@ -909,14 +936,16 @@ export function AdminOperationsTab({
                             >
                               {b.isActive ? 'تعطيل' : 'تفعيل'}
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteBranch(b)}
-                              className="border border-red-200 p-1 text-red-700 hover:bg-red-50"
-                              title="حذف نهائي"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
+                            {actorRole === 'root_owner' && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteBranch(b)}
+                                className="border border-red-200 p-1 text-red-700 hover:bg-red-50"
+                                title="حذف نهائي"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
                           </>
                         )}
                       </div>
@@ -1211,6 +1240,7 @@ export function AdminOperationsTab({
                     type="button"
                     onClick={async () => {
                       await updateDoc(doc(db, 'advertisements', a.id), { isActive: !a.isActive });
+                      schedulePublicCatalogRebuild();
                       await onRefresh();
                     }}
                     className="border border-[#D4D0C8] px-2.5 py-1"
@@ -1221,6 +1251,7 @@ export function AdminOperationsTab({
                     type="button"
                     onClick={async () => {
                       await deleteDoc(doc(db, 'advertisements', a.id));
+                      schedulePublicCatalogRebuild();
                       await onRefresh();
                     }}
                     className="border border-red-200 p-1.5 text-red-700"
@@ -1651,6 +1682,26 @@ export function AdminOperationsTab({
       <div className="flex flex-wrap items-center gap-3">
         <button type="submit" className="rounded-xl bg-[#1E1D1B] px-8 py-3 text-sm font-medium text-white shadow-sm transition hover:bg-[#35332E]">
           حفظ جميع الإعدادات
+        </button>
+        <button
+          type="button"
+          disabled={cacheBusy}
+          onClick={async () => {
+            setCacheBusy(true);
+            try {
+              const res = await rebuildAllCaches();
+              onNotify(
+                `تم تسريع الكاش بنجاح: ${res.productsCount} منتج (${res.publicKb} KB)، ${res.mainPricesCount} سعر رئيسي (${res.mainPricesKb} KB)، و${res.branchesUpdated} واجهة مبيعات.`
+              );
+            } catch (err) {
+              onNotify(err instanceof Error ? err.message : 'تعذر تحديث الكاش.');
+            } finally {
+              setCacheBusy(false);
+            }
+          }}
+          className="rounded-xl border border-emerald-700 bg-emerald-50 px-5 py-3 text-xs font-semibold text-emerald-900 transition hover:bg-emerald-100 disabled:opacity-50"
+        >
+          {cacheBusy ? 'جارٍ ضغط وتسريع الكاش...' : 'تحديث وتسريع الكاش (تقليل القراءات)'}
         </button>
         {settingsDirty && (
           <button

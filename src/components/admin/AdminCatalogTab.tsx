@@ -20,6 +20,10 @@ import type {
 } from '../../types/commerce';
 import { adjustInventoryWithLedger } from '../../services/firestoreService';
 import {
+  scheduleMainPricingRebuild,
+  schedulePublicCatalogRebuild,
+} from '../../services/catalogCacheService';
+import {
   calculateInternalCostBreakdown,
   formatDate,
   formatIQD,
@@ -310,6 +314,7 @@ export function AdminCatalogTab({
         onNotify('تم حفظ القسم بنجاح.');
       }
       resetCategoryForm();
+      schedulePublicCatalogRebuild();
       await onRefresh();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'فشل حفظ القسم.');
@@ -321,12 +326,14 @@ export function AdminCatalogTab({
       isVisible: !c.isVisible,
       updatedAt: serverTimestamp(),
     });
+    schedulePublicCatalogRebuild();
     await onRefresh();
   };
 
   const deleteCategory = async (c: CategoryRecord) => {
     if (!window.confirm(`هل أنت متأكد من حذف القسم "${c.name}"؟`)) return;
     await deleteDoc(doc(db, 'categories', c.id));
+    schedulePublicCatalogRebuild();
     await onRefresh();
   };
 
@@ -450,6 +457,8 @@ export function AdminCatalogTab({
           ? `تمت إضافة المنتج مع ${pOpeningStock} كارتون رصيد افتتاحي في المخزون.`
           : 'تمت إضافة المنتج وحفظ الأسعار والتكاليف بشكل منفصل.'
       );
+      schedulePublicCatalogRebuild();
+      scheduleMainPricingRebuild();
       await onRefresh();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'فشل حفظ المنتج.');
@@ -490,6 +499,7 @@ export function AdminCatalogTab({
       isPublished: !p.isPublished,
       updatedAt: serverTimestamp(),
     });
+    schedulePublicCatalogRebuild();
     await onRefresh();
   };
 
@@ -503,6 +513,8 @@ export function AdminCatalogTab({
       targetId: p.id,
       summary: `حذف المنتج ${p.name}`,
     });
+    schedulePublicCatalogRebuild();
+    scheduleMainPricingRebuild();
     await onRefresh();
   };
 

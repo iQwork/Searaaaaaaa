@@ -18,20 +18,16 @@ import {
   Sparkles,
 } from 'lucide-react';
 import {
-  collection,
   doc,
-  limit,
   onSnapshot,
-  query,
   serverTimestamp,
   setDoc,
-  where,
 } from 'firebase/firestore';
 import { db } from '../../firebase';
+import { fetchBranchPricingSmart } from '../../services/catalogCacheService';
 import { useStore } from '../../contexts/StoreContext';
 import type {
   AdvertisementRecord,
-  BranchPricingRecord,
   BranchRecord,
   CartItem,
   ProductPricingRecord,
@@ -355,44 +351,26 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
     return () => unsubBranch();
   }, [branchSlug]);
 
-  // Real-time branch pricing listener (subscribes ONLY when branch prices are enabled)
+  // Ultra-low-read branch pricing (1 tiny tuple doc + localStorage version cache, auto-refreshes when priceVersion bumps!)
   useEffect(() => {
     if (!branch || branch.hideAllPrices !== false) {
       setBranchPricingMap({});
       return;
     }
 
-    const q = query(
-      collection(db, 'branchPricing'),
-      where('branchId', '==', branch.slug),
-      where('isVisibleInBranch', '==', true),
-      limit(150)
-    );
+    let cancelled = false;
+    void fetchBranchPricingSmart(branch.slug, branch.priceVersion)
+      .then((nextMap) => {
+        if (!cancelled) setBranchPricingMap(nextMap);
+      })
+      .catch(() => {
+        if (!cancelled) setBranchPricingMap({});
+      });
 
-    const unsubPrices = onSnapshot(
-      q,
-      (bpSnap) => {
-        const nextMap: Record<string, ProductPricingRecord> = {};
-        bpSnap.docs.forEach((d) => {
-          const row = d.data() as Omit<BranchPricingRecord, 'id'>;
-          if (row.productId && Number(row.pricePerMeter || 0) > 0) {
-            nextMap[row.productId] = {
-              productId: row.productId,
-              pricePerMeter: Number(row.pricePerMeter || 0),
-              pricePerCarton: Number(row.pricePerCarton || 0),
-              pricePerPiece: Number(row.pricePerPiece || 0),
-              updatedBy: row.updatedBy || '',
-              updatedAt: row.updatedAt,
-            };
-          }
-        });
-        setBranchPricingMap(nextMap);
-      },
-      () => setBranchPricingMap({})
-    );
-
-    return () => unsubPrices();
-  }, [branch]);
+    return () => {
+      cancelled = true;
+    };
+  }, [branch?.slug, branch?.hideAllPrices, branch?.priceVersion]);
 
   // Sync dynamic store accent color via CSS custom property
   useEffect(() => {
@@ -997,7 +975,7 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
             whileInView={{ opacity: 1, y: 0 }}
             viewport={{ once: true, amount: 0.2 }}
             transition={{ duration: 0.6, ease: APPLE_EASE }}
-            className="mx-auto grid max-w-7xl grid-cols-1 gap-10 px-4 sm:px-6 md:grid-cols-3 lg:px-8"
+            className="mx-auto grid max-w-7xl grid-cols-1 gap-10 px-4 sm:px-6 md:grid-cols-2 lg:px-8"
           >
             <div>
               <h4 className="font-display text-2xl font-bold text-white">
@@ -1072,25 +1050,6 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
                   ))}
                 </div>
               )}
-            </div>
-            <div className="space-y-2 text-xs">
-              <h5 className="font-semibold text-white">بوابات العمل</h5>
-              <div className="flex flex-col items-start gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => onNavigate('/admin')}
-                  className="text-[#B5B0A6] transition hover:text-white"
-                >
-                  لوحة إدارة المعرض
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('/branch-portal')}
-                  className="text-[#B5B0A6] transition hover:text-white"
-                >
-                  بوابة أصحاب الفروع
-                </button>
-              </div>
             </div>
           </motion.div>
           <div className="mx-auto mt-10 max-w-7xl border-t border-[#262420] px-4 pt-6 text-xs text-[#8E8A82] sm:px-6 lg:px-8">

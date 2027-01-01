@@ -24,8 +24,20 @@ import {
   parseNumInput,
   validateSafeHref,
 } from '../../utils/ceramic';
-import { exportOrderPdf, exportTablePdf } from '../../utils/pdfExport';
+import { exportOrderPdf, exportTablePdf, type InvoicePdfTemplate } from '../../utils/pdfExport';
 import { useStore } from '../../contexts/StoreContext';
+
+const TEMPLATE_STORAGE_KEY = 'ceramic_invoice_pdf_template';
+
+function readSavedTemplate(): InvoicePdfTemplate {
+  try {
+    const v = window.localStorage.getItem(TEMPLATE_STORAGE_KEY);
+    if (v === 'modern' || v === 'professional' || v === 'classic') return v;
+  } catch {
+    // ignore storage errors
+  }
+  return 'classic';
+}
 
 interface Props {
   orders: OrderRecord[];
@@ -71,6 +83,16 @@ export function AdminOrdersTab({
   const [paidAmount, setPaidAmount] = useState(0);
   const [busy, setBusy] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [pdfTemplate, setPdfTemplate] = useState<InvoicePdfTemplate>(() => readSavedTemplate());
+
+  const handleTemplateChange = (next: InvoicePdfTemplate) => {
+    setPdfTemplate(next);
+    try {
+      window.localStorage.setItem(TEMPLATE_STORAGE_KEY, next);
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const productsMap = useMemo(() => {
     const m: Record<string, ProductRecord> = {};
@@ -279,14 +301,24 @@ export function AdminOrdersTab({
                 {selectedOrder.customerName} · {selectedOrder.phone} · المصدر: {selectedOrder.branchId === 'main_store' ? 'المتجر الرئيسي' : selectedOrder.branchId} · {formatDateTime(selectedOrder.createdAt)}
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={pdfTemplate}
+                onChange={(e) => handleTemplateChange(e.target.value as InvoicePdfTemplate)}
+                aria-label="قالب PDF"
+                className="border border-[#D4D0C8] bg-white px-2.5 py-1.5 text-xs"
+              >
+                <option value="classic">قالب كلاسيكي</option>
+                <option value="modern">قالب حديث</option>
+                <option value="professional">قالب احترافي</option>
+              </select>
               <button
                 type="button"
                 disabled={exportingPdf}
                 onClick={async () => {
                   setExportingPdf(true);
                   try {
-                    await exportOrderPdf(selectedOrder, settings, undefined, products);
+                    await exportOrderPdf(selectedOrder, settings, undefined, products, pdfTemplate);
                   } finally {
                     setExportingPdf(false);
                   }

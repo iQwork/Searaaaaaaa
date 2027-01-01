@@ -8,6 +8,7 @@ import type {
   ProductRecord,
 } from '../../types/commerce';
 import { formatCurrencyAmount } from '../../utils/ceramic';
+import { scheduleBranchPricingRebuild } from '../../services/catalogCacheService';
 import { SafeImage } from './SafeImage';
 
 interface BranchPricingEditorProps {
@@ -162,6 +163,7 @@ export function BranchPricingEditor({
         return copy;
       });
       if (!silent) {
+        scheduleBranchPricingRebuild(branch.slug);
         onNotify(`تم حفظ سعر "${p.name}" لفرع ${branch.name}.`);
         await onSaved();
       }
@@ -188,6 +190,7 @@ export function BranchPricingEditor({
       for (const p of dirtyProducts) {
         await saveSingleProduct(p, true);
       }
+      scheduleBranchPricingRebuild(branch.slug);
       onNotify(`تم حفظ أسعار ${dirtyProducts.length} منتج لفرع ${branch.name}.`);
       await onSaved();
     } catch (err) {

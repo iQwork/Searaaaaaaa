@@ -98,6 +98,7 @@ export interface BranchRecord {
   hideAllPrices: boolean;
   allowBranchPriceToggle?: boolean;
   assignedProductIds?: string[];
+  priceVersion?: number;
   createdBy: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
@@ -439,6 +440,9 @@ export interface SystemSettingsRecord {
   showProducts: boolean;
   adsEnabled?: boolean;
   ordersEnabled: boolean;
+  maxBranches?: number;
+  catalogVersion?: number;
+  pricingVersion?: number;
   updatedAt?: Timestamp;
 }
 

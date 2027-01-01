@@ -57,7 +57,7 @@ type AdminSection =
   | 'settings';
 
 export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => void }) {
-  const { user, role, permissions, signInWithGoogle, signInWithEmail, sendPasswordReset, logout } = useAuth();
+  const { user, role, permissions, signInWithEmail, logout } = useAuth();
   const { settings, categories, products, pricingMap, refreshCatalog } = useStore();
 
   const [section, setSection] = useState<AdminSection>('overview');
@@ -157,7 +157,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
         if (target === 'branches') {
           if (role === 'root_owner' || permissions.canManageBranchPricing) {
             try {
-              const bpSnap = await getDocs(query(collection(db, 'branchPricing'), limit(250)));
+              const bpSnap = await getDocs(query(collection(db, 'branchPricing'), limit(500)));
               const bpMap: Record<string, BranchPricingRecord> = {};
               for (const d of bpSnap.docs) {
                 bpMap[d.id] = { id: d.id, ...(d.data() as Omit<BranchPricingRecord, 'id'>) };
@@ -319,54 +319,45 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
               </button>
             </div>
           ) : (
-            <div className="mt-6 space-y-4">
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setLoginErr('');
+                setResetMsg('');
+                try {
+                  await signInWithEmail(email, password);
+                } catch {
+                  setLoginErr('بيانات الدخول غير صحيحة.');
+                }
+              }}
+              className="mt-6 space-y-3"
+            >
+              <input
+                type="email"
+                required
+                placeholder="البريد الإلكتروني"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                dir="ltr"
+                className="w-full border border-[#D4D0C8] px-3 py-2.5 text-sm"
+              />
+              <input
+                type="password"
+                required
+                placeholder="كلمة المرور"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                dir="ltr"
+                className="w-full border border-[#D4D0C8] px-3 py-2.5 text-sm"
+              />
+              {loginErr && <p className="text-xs text-red-700">{loginErr}</p>}
               <button
-                type="button"
-                onClick={() => signInWithGoogle()}
-                className="w-full bg-[#1E1D1B] py-3 text-sm font-medium text-white hover:bg-[#35332E]"
+                type="submit"
+                className="w-full bg-[#1E1D1B] py-2.5 text-sm font-medium text-white hover:bg-[#35332E]"
               >
-                تسجيل الدخول بحساب Google (تفعيل فوري للدعوة)
+                دخول
               </button>
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  setLoginErr('');
-                  setResetMsg('');
-                  try {
-                    await signInWithEmail(email, password);
-                  } catch {
-                    setLoginErr('بيانات الدخول غير صحيحة. يُفضّل الدخول بحساب Google المرتبط بدعوتك.');
-                  }
-                }}
-                className="space-y-3 border-t border-[#E2DFD9] pt-4"
-              >
-                <input type="email" required placeholder="البريد الإلكتروني" value={email} onChange={(e) => setEmail(e.target.value)} dir="ltr" className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
-                <input type="password" required placeholder="كلمة المرور" value={password} onChange={(e) => setPassword(e.target.value)} dir="ltr" className="w-full border border-[#D4D0C8] px-3 py-2 text-sm" />
-                {loginErr && <p className="text-xs text-red-700">{loginErr}</p>}
-                {resetMsg && <p className="text-xs text-emerald-700">{resetMsg}</p>}
-                <button type="submit" className="w-full border border-[#1E1D1B] py-2.5 text-sm">دخول</button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    setLoginErr('');
-                    setResetMsg('');
-                    if (!email.trim()) {
-                      setLoginErr('أدخل بريدك الإلكتروني أولاً لإرسال رابط الاستعادة.');
-                      return;
-                    }
-                    try {
-                      await sendPasswordReset(email);
-                      setResetMsg('تم إرسال رابط استعادة كلمة المرور إلى بريدك الإلكتروني.');
-                    } catch {
-                      setLoginErr('تعذر إرسال رابط الاستعادة حالياً. استخدم الدخول بحساب Google.');
-                    }
-                  }}
-                  className="block w-full text-center text-xs text-[#6B6760] underline hover:text-[#171717]"
-                >
-                  نسيت كلمة المرور؟
-                </button>
-              </form>
-            </div>
+            </form>
           )}
 
           <button type="button" onClick={() => onNavigate('/')} className="mt-6 block w-full text-center text-xs text-[#6B6760] hover:text-[#171717]">

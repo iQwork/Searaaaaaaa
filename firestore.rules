@@ -124,7 +124,7 @@ service cloud.firestore {
 
     function isValidBranch(data) {
       return data.keys().hasAll(['slug', 'name', 'ownerName', 'isActive', 'hideAllPrices', 'createdBy', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['slug', 'name', 'ownerName', 'phone', 'city', 'address', 'mapUrl', 'displayLabel', 'storefrontTitle', 'storefrontSubtitle', 'heroImageUrl', 'workingHours', 'instagramUrl', 'facebookUrl', 'customLinks', 'deliveryPolicy', 'exchangePolicy', 'returnPolicy', 'isActive', 'hideAllPrices', 'allowBranchPriceToggle', 'assignedProductIds', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['slug', 'name', 'ownerName', 'phone', 'city', 'address', 'mapUrl', 'displayLabel', 'storefrontTitle', 'storefrontSubtitle', 'heroImageUrl', 'workingHours', 'instagramUrl', 'facebookUrl', 'customLinks', 'deliveryPolicy', 'exchangePolicy', 'returnPolicy', 'isActive', 'hideAllPrices', 'allowBranchPriceToggle', 'assignedProductIds', 'priceVersion', 'createdBy', 'createdAt', 'updatedAt']) &&
         isValidId(data.slug) && data.slug.size() <= 64 &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 140 &&
         data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 120 &&
@@ -146,7 +146,8 @@ service cloud.firestore {
         data.isActive is bool &&
         data.hideAllPrices is bool &&
         (!('allowBranchPriceToggle' in data) || data.allowBranchPriceToggle is bool) &&
-        (!('assignedProductIds' in data) || (data.assignedProductIds is list && data.assignedProductIds.size() <= 200 && (data.assignedProductIds.size() == 0 || data.assignedProductIds[0] is string))) &&
+        (!('assignedProductIds' in data) || (data.assignedProductIds is list && data.assignedProductIds.size() <= 500 && (data.assignedProductIds.size() == 0 || data.assignedProductIds[0] is string))) &&
+        (!('priceVersion' in data) || (data.priceVersion is number && data.priceVersion >= 0)) &&
         isValidId(data.createdBy) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -458,7 +459,7 @@ service cloud.firestore {
 
     function isValidSystemSettings(data) {
       return data.keys().hasAll(['storeName', 'whatsappNumber', 'currency', 'showMainStorePrices', 'showProducts', 'ordersEnabled', 'updatedAt']) &&
-        data.keys().hasOnly(['storeName', 'storeTagline', 'description', 'logoUrl', 'accentColor', 'heroTitle', 'heroSubtitle', 'heroImageUrl', 'heroCtaText', 'whatsappNumber', 'phone', 'address', 'workingHours', 'mapUrl', 'instagramUrl', 'facebookUrl', 'currency', 'deliveryFee', 'freeDeliveryThreshold', 'taxPercent', 'invoiceFooterNote', 'lowStockThreshold', 'allowWhatsAppWhenPricesShown', 'deliveryPolicy', 'returnPolicy', 'exchangePolicy', 'showMainStorePrices', 'showProducts', 'adsEnabled', 'ordersEnabled', 'updatedAt']) &&
+        data.keys().hasOnly(['storeName', 'storeTagline', 'description', 'logoUrl', 'accentColor', 'heroTitle', 'heroSubtitle', 'heroImageUrl', 'heroCtaText', 'whatsappNumber', 'phone', 'address', 'workingHours', 'mapUrl', 'instagramUrl', 'facebookUrl', 'currency', 'deliveryFee', 'freeDeliveryThreshold', 'taxPercent', 'invoiceFooterNote', 'lowStockThreshold', 'allowWhatsAppWhenPricesShown', 'deliveryPolicy', 'returnPolicy', 'exchangePolicy', 'showMainStorePrices', 'showProducts', 'adsEnabled', 'ordersEnabled', 'maxBranches', 'catalogVersion', 'pricingVersion', 'updatedAt']) &&
         data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 120 &&
         (!('storeTagline' in data) || (data.storeTagline is string && data.storeTagline.size() <= 220)) &&
         (!('description' in data) || (data.description is string && data.description.size() <= 800)) &&
@@ -489,6 +490,9 @@ service cloud.firestore {
         data.showProducts is bool &&
         (!('adsEnabled' in data) || data.adsEnabled is bool) &&
         data.ordersEnabled is bool &&
+        (!('maxBranches' in data) || (data.maxBranches is number && data.maxBranches >= 1 && data.maxBranches <= 500)) &&
+        (!('catalogVersion' in data) || (data.catalogVersion is number && data.catalogVersion >= 0)) &&
+        (!('pricingVersion' in data) || (data.pricingVersion is number && data.pricingVersion >= 0)) &&
         data.updatedAt is timestamp;
     }
 
@@ -518,18 +522,18 @@ service cloud.firestore {
     match /pendingInvites/{inviteId} {
       allow get: if isValidId(inviteId) && (
         isRootOwner() ||
-        hasAdminPerm('canManageBranches') ||
         (isVerified() && existing().email == request.auth.token.email)
       );
-      allow list: if isRootOwner() || hasAdminPerm('canManageBranches');
+      allow list: if isRootOwner();
       allow create: if isValidId(inviteId) &&
+        isRootOwner() &&
         isValidPendingInvite(incoming()) &&
         incoming().createdBy == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         (
-          (incoming().targetRole == 'main_admin' && isRootOwner() && ('permissions' in incoming())) ||
-          (incoming().targetRole == 'branch_user' && (isRootOwner() || hasAdminPerm('canManageBranches')) && ('branchId' in incoming()) && exists(/databases/$(database)/documents/branches/$(incoming().branchId)))
+          (incoming().targetRole == 'main_admin' && ('permissions' in incoming())) ||
+          (incoming().targetRole == 'branch_user' && ('branchId' in incoming()) && exists(/databases/$(database)/documents/branches/$(incoming().branchId)))
         );
       allow update: if isValidId(inviteId) &&
         isValidPendingInvite(incoming()) &&
@@ -540,10 +544,9 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           isRootOwner() ||
-          (hasAdminPerm('canManageBranches') && existing().targetRole == 'branch_user') ||
           (isVerified() && existing().email == request.auth.token.email && existing().isActive == true && incoming().isActive == false && incoming().claimedUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['isActive', 'claimedUid', 'updatedAt']))
         );
-      allow delete: if isValidId(inviteId) && (isRootOwner() || (hasAdminPerm('canManageBranches') && existing().targetRole == 'branch_user'));
+      allow delete: if isValidId(inviteId) && isRootOwner();
     }
 
     // ---------------------------------------------------------
@@ -579,22 +582,24 @@ service cloud.firestore {
     match /branches/{branchId} {
       allow get: if isValidId(branchId) && (isAdminOrOwner() || (isBranchUser() && myBranchId() == branchId) || (existing().isActive == true));
       allow list: if isAdminOrOwner() || (isBranchUser() && existing().slug == myBranchId()) || existing().isActive == true;
-      allow create: if isValidId(branchId) && hasAdminPerm('canManageBranches') && isValidBranch(incoming()) && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow create: if isValidId(branchId) && isRootOwner() && isValidBranch(incoming()) && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isValidId(branchId) && isValidBranch(incoming()) && incoming().createdAt == existing().createdAt && incoming().createdBy == existing().createdBy && incoming().updatedAt == request.time && (
-        (hasAdminPerm('canManageBranches') && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'ownerName', 'phone', 'city', 'address', 'mapUrl', 'displayLabel', 'storefrontTitle', 'storefrontSubtitle', 'heroImageUrl', 'workingHours', 'instagramUrl', 'facebookUrl', 'customLinks', 'deliveryPolicy', 'exchangePolicy', 'returnPolicy', 'isActive', 'hideAllPrices', 'allowBranchPriceToggle', 'assignedProductIds', 'updatedAt'])) ||
-        (isBranchUser() && myBranchId() == branchId && existing().allowBranchPriceToggle == true && incoming().diff(existing()).affectedKeys().hasOnly(['hideAllPrices', 'updatedAt']))
+        (hasAdminPerm('canManageBranches') && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'ownerName', 'phone', 'city', 'address', 'mapUrl', 'displayLabel', 'storefrontTitle', 'storefrontSubtitle', 'heroImageUrl', 'workingHours', 'instagramUrl', 'facebookUrl', 'customLinks', 'deliveryPolicy', 'exchangePolicy', 'returnPolicy', 'isActive', 'hideAllPrices', 'allowBranchPriceToggle', 'assignedProductIds', 'priceVersion', 'updatedAt'])) ||
+        (hasAdminPerm('canManageBranchPricing') && incoming().diff(existing()).affectedKeys().hasOnly(['priceVersion', 'updatedAt'])) ||
+        (isBranchUser() && myBranchId() == branchId && incoming().diff(existing()).affectedKeys().hasOnly(['priceVersion', 'updatedAt'])) ||
+        (isBranchUser() && myBranchId() == branchId && existing().allowBranchPriceToggle == true && incoming().diff(existing()).affectedKeys().hasOnly(['hideAllPrices', 'priceVersion', 'updatedAt']))
       );
-      allow delete: if isValidId(branchId) && (isRootOwner() || hasAdminPerm('canManageBranches'));
+      allow delete: if isValidId(branchId) && isRootOwner();
     }
 
     // ---------------------------------------------------------
-    // 4. Branch Users (Zero Passwords — Isolated per Branch)
+    // 4. Branch Users (Zero Passwords — Managed Exclusively by Root Owner)
     // ---------------------------------------------------------
     match /branchUsers/{userUid} {
-      allow get: if isValidId(userUid) && (isRootOwner() || hasAdminPerm('canManageBranches') || (isVerified() && request.auth.uid == userUid));
-      allow list: if isRootOwner() || hasAdminPerm('canManageBranches');
+      allow get: if isValidId(userUid) && (isRootOwner() || (isVerified() && request.auth.uid == userUid));
+      allow list: if isRootOwner();
       allow create: if isValidId(userUid) && isValidBranchUser(incoming()) && exists(/databases/$(database)/documents/branches/$(incoming().branchId)) && incoming().createdAt == request.time && incoming().updatedAt == request.time && (
-        ((isRootOwner() || hasAdminPerm('canManageBranches')) && incoming().createdBy == request.auth.uid) ||
+        (isRootOwner() && incoming().createdBy == request.auth.uid) ||
         (
           isVerified() &&
           request.auth.uid == userUid &&
@@ -610,7 +615,7 @@ service cloud.firestore {
           incoming().createdBy == get(/databases/$(database)/documents/pendingInvites/$(incoming().inviteId)).data.createdBy
         )
       );
-      allow update: if isValidId(userUid) && (isRootOwner() || hasAdminPerm('canManageBranches')) && isValidBranchUser(incoming()) && incoming().createdAt == existing().createdAt && incoming().createdBy == existing().createdBy && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'branchId', 'isActive', 'updatedAt']);
+      allow update: if isValidId(userUid) && isRootOwner() && isValidBranchUser(incoming()) && incoming().createdAt == existing().createdAt && incoming().createdBy == existing().createdBy && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'branchId', 'isActive', 'updatedAt']);
       allow delete: if isValidId(userUid) && isRootOwner();
     }
 
@@ -839,10 +844,51 @@ service cloud.firestore {
           isRootOwner() ||
           (
             isMainAdmin() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['deliveryFee', 'lowStockThreshold', 'invoiceFooterNote', 'description', 'deliveryPolicy', 'returnPolicy', 'exchangePolicy', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['deliveryFee', 'lowStockThreshold', 'invoiceFooterNote', 'description', 'deliveryPolicy', 'returnPolicy', 'exchangePolicy', 'catalogVersion', 'pricingVersion', 'updatedAt'])
           )
         );
       allow delete: if false;
+    }
+
+    // ---------------------------------------------------------
+    // 11. Ultra-Low-Read Compact Snapshot Cache Layers
+    // ---------------------------------------------------------
+    match /catalogCache/{cacheId} {
+      allow get: if isValidId(cacheId) && (
+        (cacheId == 'public_main') ||
+        (cacheId == 'main_pricing' && (isAdminOrOwner() || mainStorePricesVisible()))
+      );
+      allow list: if false;
+      allow create, update: if isValidId(cacheId) && isAdminOrOwner() &&
+        incoming().keys().hasAll(['version', 'updatedAt']) &&
+        incoming().version is number &&
+        incoming().updatedAt == request.time &&
+        (
+          (cacheId == 'public_main' && incoming().keys().hasOnly(['version', 'categories', 'products', 'ads', 'updatedAt'])) ||
+          (cacheId == 'main_pricing' && incoming().keys().hasOnly(['version', 'prices', 'updatedAt']))
+        );
+      allow delete: if isValidId(cacheId) && isRootOwner();
+    }
+
+    match /branchPriceCache/{branchId} {
+      allow get: if isValidId(branchId) && (
+        hasAdminPerm('canManageBranchPricing') ||
+        (isBranchUser() && branchId == myBranchId()) ||
+        branchPricesVisible(branchId)
+      );
+      allow list: if false;
+      allow create, update: if isValidId(branchId) &&
+        (
+          hasAdminPerm('canManageBranchPricing') ||
+          (isBranchUser() && branchId == myBranchId() && branchAllowsOwnerPriceToggle(myBranchId()))
+        ) &&
+        incoming().keys().hasAll(['branchId', 'version', 'prices', 'updatedAt']) &&
+        incoming().keys().hasOnly(['branchId', 'version', 'prices', 'updatedAt']) &&
+        incoming().branchId == branchId &&
+        incoming().version is number &&
+        incoming().prices is map &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(branchId) && (isRootOwner() || hasAdminPerm('canManageBranchPricing'));
     }
 
     match /branchVisits/{visitId} {

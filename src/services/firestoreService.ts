@@ -714,6 +714,10 @@ export async function initializeStorefrontCatalog(actorRole: 'root_owner' | 'mai
 
   await batch.commit();
   await updateDoc(doc(db, 'systemSettings', 'global'), { updatedAt: serverTimestamp() });
+  void import('./catalogCacheService').then((m) => {
+    m.schedulePublicCatalogRebuild();
+    m.scheduleMainPricingRebuild();
+  });
 
   await writeAuditLog({
     actorRole,

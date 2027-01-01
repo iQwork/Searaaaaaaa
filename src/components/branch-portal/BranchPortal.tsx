@@ -26,7 +26,7 @@ import { BranchPricingEditor } from '../common/BranchPricingEditor';
 type StatusTab = 'all' | 'pending' | 'active' | 'delivered' | 'rejected';
 
 export function BranchPortal({ onNavigate }: { onNavigate: (path: string) => void }) {
-  const { user, role, branchUserProfile, signInWithGoogle, signInWithEmail, sendPasswordReset, logout } = useAuth();
+  const { user, role, branchUserProfile, signInWithEmail, logout } = useAuth();
   const { products, settings } = useStore();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -57,7 +57,7 @@ export function BranchPortal({ onNavigate }: { onNavigate: (path: string) => voi
         getDoc(doc(db, 'branches', bId)),
         getDocs(query(collection(db, 'orders'), where('branchId', '==', bId), limit(100))),
         getDocs(query(collection(db, 'branchVisits'), where('branchId', '==', bId), limit(200))),
-        getDocs(query(collection(db, 'branchPricing'), where('branchId', '==', bId), limit(200))),
+        getDocs(query(collection(db, 'branchPricing'), where('branchId', '==', bId), limit(500))),
       ]);
       if (bSnap.exists()) {
         setBranch({ id: bSnap.id, ...(bSnap.data() as Omit<BranchRecord, 'id'>) });
@@ -133,7 +133,7 @@ export function BranchPortal({ onNavigate }: { onNavigate: (path: string) => voi
     try {
       await signInWithEmail(email, password);
     } catch {
-      setAuthError('بيانات الدخول غير صحيحة. يُفضّل الدخول بحساب Google المرتبط بدعوة فرعك.');
+      setAuthError('بيانات الدخول غير صحيحة.');
     }
   };
 
@@ -163,67 +163,33 @@ export function BranchPortal({ onNavigate }: { onNavigate: (path: string) => voi
               </button>
             </div>
           ) : (
-            <div className="mt-6 space-y-4">
+            <form onSubmit={handleEmailSignIn} className="mt-6 space-y-3">
+              <input
+                type="email"
+                required
+                placeholder="البريد الإلكتروني"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                dir="ltr"
+                className="w-full border border-[#D4D0C8] px-3 py-2.5 text-sm"
+              />
+              <input
+                type="password"
+                required
+                placeholder="كلمة المرور"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                dir="ltr"
+                className="w-full border border-[#D4D0C8] px-3 py-2.5 text-sm"
+              />
+              {authError && <p className="text-xs text-red-700">{authError}</p>}
               <button
-                type="button"
-                onClick={() => signInWithGoogle()}
-                className="w-full bg-[#1E1D1B] py-3 text-sm font-medium text-white transition hover:bg-[#35332E]"
+                type="submit"
+                className="w-full bg-[#1E1D1B] py-2.5 text-sm font-medium text-white transition hover:bg-[#35332E]"
               >
-                تسجيل الدخول بحساب Google (تفعيل فوري للدعوة)
+                دخول
               </button>
-
-              <div className="border-t border-[#E2DFD9] pt-4">
-                <p className="mb-3 text-xs text-[#6B6760]">أو بالبريد الإلكتروني وكلمة المرور:</p>
-                <form onSubmit={handleEmailSignIn} className="space-y-3">
-                  <input
-                    type="email"
-                    required
-                    placeholder="البريد الإلكتروني"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    dir="ltr"
-                    className="w-full border border-[#D4D0C8] px-3 py-2 text-sm"
-                  />
-                  <input
-                    type="password"
-                    required
-                    placeholder="كلمة المرور"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    dir="ltr"
-                    className="w-full border border-[#D4D0C8] px-3 py-2 text-sm"
-                  />
-                  {authError && <p className="text-xs text-red-700">{authError}</p>}
-                  {resetMsg && <p className="text-xs text-emerald-700">{resetMsg}</p>}
-                  <button
-                    type="submit"
-                    className="w-full border border-[#1E1D1B] py-2.5 text-sm font-medium hover:bg-[#F7F6F3]"
-                  >
-                    دخول
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      setAuthError('');
-                      setResetMsg('');
-                      if (!email.trim()) {
-                        setAuthError('أدخل بريدك الإلكتروني أولاً لإرسال رابط الاستعادة.');
-                        return;
-                      }
-                      try {
-                        await sendPasswordReset(email);
-                        setResetMsg('تم إرسال رابط استعادة كلمة المرور إلى بريدك الإلكتروني.');
-                      } catch {
-                        setAuthError('تعذر إرسال رابط الاستعادة حالياً. استخدم الدخول بحساب Google.');
-                      }
-                    }}
-                    className="block w-full text-center text-xs text-[#6B6760] underline hover:text-[#171717]"
-                  >
-                    نسيت كلمة المرور؟
-                  </button>
-                </form>
-              </div>
-            </div>
+            </form>
           )}
 
           <button

@@ -26,8 +26,25 @@ import {
   numInputValue,
   parseNumInput,
 } from '../../utils/ceramic';
-import { exportInvoicePdf, exportTablePdf } from '../../utils/pdfExport';
+import { exportInvoicePdf, exportTablePdf, type InvoicePdfTemplate } from '../../utils/pdfExport';
 import { SafeImage } from '../common/SafeImage';
+
+const TEMPLATE_STORAGE_KEY = 'ceramic_invoice_pdf_template';
+const TEMPLATE_OPTIONS: { id: InvoicePdfTemplate; label: string; primary: string; accent: string }[] = [
+  { id: 'classic', label: 'كلاسيكي (Classic)', primary: '#2E4057', accent: '#048A81' },
+  { id: 'modern', label: 'حديث (Modern)', primary: '#1F487E', accent: '#FF914D' },
+  { id: 'professional', label: 'احترافي (Minimal)', primary: '#1E3D58', accent: '#F5F5F5' },
+];
+
+function readSavedTemplate(): InvoicePdfTemplate {
+  try {
+    const v = window.localStorage.getItem(TEMPLATE_STORAGE_KEY);
+    if (v === 'modern' || v === 'professional' || v === 'classic') return v;
+  } catch {
+    // ignore storage errors
+  }
+  return 'classic';
+}
 
 interface Props {
   settings: SystemSettingsRecord;
@@ -60,6 +77,16 @@ export function AdminAccountingTab({
 }: Props) {
   const [sub, setSub] = useState<'pnl' | 'reports' | 'invoices' | 'suppliers' | 'expenses'>('pnl');
   const [previewInvoice, setPreviewInvoice] = useState<InvoiceRecord | null>(null);
+  const [pdfTemplate, setPdfTemplate] = useState<InvoicePdfTemplate>(() => readSavedTemplate());
+
+  const handleTemplateChange = (next: InvoicePdfTemplate) => {
+    setPdfTemplate(next);
+    try {
+      window.localStorage.setItem(TEMPLATE_STORAGE_KEY, next);
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   // Supplier form
   const [supName, setSupName] = useState('');
@@ -691,90 +718,296 @@ export function AdminAccountingTab({
 
       {sub === 'invoices' && (
         <div className="space-y-6">
-          {previewInvoice && (
-            <div className="border border-[#1E1D1B] bg-white p-8">
-              <div className="flex items-start justify-between border-b border-[#E2DFD9] pb-5">
-                <div className="flex items-center gap-3">
-                  {settings.logoUrl && (
-                    <SafeImage src={settings.logoUrl} alt={settings.storeName} className="h-12 w-12 object-contain" />
-                  )}
-                  <div>
-                    <h2 className="font-display text-3xl font-bold">{settings.storeName}</h2>
-                    <p className="text-xs text-[#6B6760]">{settings.address} · {settings.phone}</p>
+          <div className="no-print flex flex-wrap items-center justify-between gap-3 border border-[#E2DFD9] bg-white px-4 py-3 text-xs">
+            <span className="font-medium text-[#1E1D1B]">قالب الفاتورة (PDF والمعاينة):</span>
+            <div className="flex flex-wrap gap-2">
+              {TEMPLATE_OPTIONS.map((tpl) => (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  onClick={() => handleTemplateChange(tpl.id)}
+                  className={`flex items-center gap-2 border px-3 py-1.5 transition ${
+                    pdfTemplate === tpl.id
+                      ? 'border-[#1E1D1B] bg-[#1E1D1B] font-bold text-white'
+                      : 'border-[#D4D0C8] bg-white text-[#1E1D1B] hover:bg-[#FAF9F6]'
+                  }`}
+                >
+                  <span
+                    className="inline-block h-2.5 w-2.5 rounded-full border border-black/15"
+                    style={{ backgroundColor: tpl.primary }}
+                  />
+                  <span
+                    className="inline-block h-2.5 w-2.5 rounded-full border border-black/15"
+                    style={{ backgroundColor: tpl.accent }}
+                  />
+                  <span>{tpl.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {previewInvoice && (() => {
+            const isClassic = pdfTemplate === 'classic';
+            const isModern = pdfTemplate === 'modern';
+            const headerBg = isClassic ? '#2E4057' : isModern ? '#1F487E' : '#FFFFFF';
+            const headerText = isClassic || isModern ? '#FFFFFF' : '#1E3D58';
+            const tableHeaderBg = isClassic ? '#2E4057' : isModern ? '#FF914D' : '#F5F5F5';
+            const tableHeaderText = isClassic || isModern ? '#FFFFFF' : '#000000';
+            const accentBorder = isClassic ? '#048A81' : isModern ? '#1F487E' : '#1E3D58';
+            const infoBg = isClassic ? '#F8F9FA' : isModern ? '#E8E8E8' : '#FFFFFF';
+            const mutedColor = isClassic ? '#6C757D' : isModern ? '#555555' : '#999999';
+            const thankText = isClassic || isModern ? 'شكراً لتعاملكم معنا' : 'نشكركم على ثقتكم بنا';
+
+            return (
+              <div
+                className="overflow-hidden border border-[#D4D0C8] bg-white"
+                style={{ fontFamily: "'Amiri', 'IBM Plex Sans Arabic', serif" }}
+              >
+                {/* Template Header */}
+                <div
+                  className={`flex flex-wrap items-center justify-between gap-4 px-7 py-6 ${
+                    !isClassic && !isModern ? 'border-b border-[#E5E7EB]' : ''
+                  }`}
+                  style={{ backgroundColor: headerBg, color: headerText }}
+                >
+                  <div className="flex items-center gap-3">
+                    {settings.logoUrl && (
+                      <SafeImage
+                        src={settings.logoUrl}
+                        alt={settings.storeName}
+                        className={`h-14 w-14 object-contain ${
+                          isClassic || isModern ? 'rounded bg-white p-1' : ''
+                        }`}
+                      />
+                    )}
+                    <div>
+                      <p className="text-lg font-bold leading-snug">{settings.storeName}</p>
+                      <p
+                        className="text-xs opacity-85"
+                        style={{ fontFamily: "'IBM Plex Sans Arabic', sans-serif" }}
+                      >
+                        {settings.address} · <span dir="ltr" className="font-mono">{settings.phone}</span>
+                      </p>
+                    </div>
+                  </div>
+                  <div className="text-center">
+                    <h2 className="text-3xl font-bold leading-tight">فــاتــورة</h2>
+                    <p
+                      className="text-[10px] tracking-[0.16em] opacity-80"
+                      dir="ltr"
+                      style={{ fontFamily: "'IBM Plex Sans Arabic', sans-serif" }}
+                    >
+                      INVOICE
+                    </p>
+                  </div>
+                  <div
+                    className="rounded px-3 py-2 text-left text-[11px]"
+                    dir="ltr"
+                    style={{
+                      backgroundColor: isClassic || isModern ? 'rgba(255,255,255,0.12)' : '#F5F5F5',
+                      fontFamily: "'IBM Plex Mono', monospace",
+                    }}
+                  >
+                    <p className="font-bold">{previewInvoice.invoiceNumber}</p>
+                    <p className="opacity-85">ORDER: {previewInvoice.orderNumber}</p>
+                    <p className="opacity-85">DATE: {formatDate(previewInvoice.createdAt)}</p>
                   </div>
                 </div>
-                <div className="text-left font-mono text-xs" dir="ltr">
-                  <p className="text-base font-bold">{previewInvoice.invoiceNumber}</p>
-                  <p className="text-[#6B6760]">ORDER: {previewInvoice.orderNumber}</p>
-                  <p className="text-[#6B6760]">DATE: {formatDate(previewInvoice.createdAt)}</p>
+
+                {/* Body */}
+                <div className={isClassic || isModern ? 'p-7' : 'p-9'}>
+                  {/* Info & Client/Sender Split */}
+                  {isClassic ? (
+                    <div className="mb-6 space-y-5">
+                      <div className="flex justify-start">
+                        <div
+                          className="w-full max-w-xs border px-4 py-3 text-xs"
+                          style={{ backgroundColor: infoBg, borderColor: '#6C757D' }}
+                        >
+                          <div className="flex justify-between py-0.5">
+                            <span style={{ color: mutedColor }}>رقم الفاتورة:</span>
+                            <span dir="ltr" className="font-mono font-bold">{previewInvoice.invoiceNumber}</span>
+                          </div>
+                          <div className="flex justify-between py-0.5">
+                            <span style={{ color: mutedColor }}>التاريخ:</span>
+                            <span>{formatDate(previewInvoice.createdAt)}</span>
+                          </div>
+                          <div className="flex justify-between py-0.5">
+                            <span style={{ color: mutedColor }}>الحالة:</span>
+                            <span>{previewInvoice.remainingAmount > 0 ? 'متبقي للدفع' : 'مدفوعة بالكامل'}</span>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-1 border-2 sm:grid-cols-2" style={{ borderColor: '#048A81' }}>
+                        <div className="border-b border-[#048A81] sm:border-b-0 sm:border-l">
+                          <div className="bg-[#048A81] px-3 py-1.5 text-center text-sm font-bold text-white">
+                            معلومات العميل <span className="text-[10px] font-normal opacity-90" dir="ltr">/ Client Info</span>
+                          </div>
+                          <div className="space-y-1 p-3 text-center text-xs">
+                            <p className="font-bold">{previewInvoice.customerName}</p>
+                            <p dir="ltr" className="font-mono">{previewInvoice.customerPhone}</p>
+                            <p>{previewInvoice.customerAddress}</p>
+                          </div>
+                        </div>
+                        <div>
+                          <div className="bg-[#048A81] px-3 py-1.5 text-center text-sm font-bold text-white">
+                            معلومات المرسل <span className="text-[10px] font-normal opacity-90" dir="ltr">/ Sender Info</span>
+                          </div>
+                          <div className="space-y-1 p-3 text-center text-xs">
+                            <p className="font-bold">{settings.storeName}</p>
+                            <p dir="ltr" className="font-mono">{settings.phone}</p>
+                            <p>{settings.address}</p>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="mb-6 grid grid-cols-1 gap-4 text-xs sm:grid-cols-2">
+                      <div className="space-y-1">
+                        <p className="font-bold" style={{ color: accentBorder }}>معلومات العميل:</p>
+                        <p>{previewInvoice.customerName}</p>
+                        <p dir="ltr" className="inline-block font-mono">{previewInvoice.customerPhone}</p>
+                        <p>{previewInvoice.customerAddress}</p>
+                      </div>
+                      <div
+                        className={`space-y-1 sm:text-left ${isModern ? 'p-3' : ''}`}
+                        style={{ backgroundColor: isModern ? '#E8E8E8' : 'transparent' }}
+                      >
+                        <p className="font-bold" style={{ color: accentBorder }}>معلومات الشركة:</p>
+                        <p>{settings.storeName}</p>
+                        <p dir="ltr" className="inline-block font-mono">{settings.phone}</p>
+                        <p>{settings.address}</p>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Items Table */}
+                  <div className="overflow-x-auto">
+                    <table className="w-full border-collapse text-right text-xs">
+                      <thead>
+                        <tr style={{ backgroundColor: tableHeaderBg, color: tableHeaderText }}>
+                          {isClassic && <th className="p-2.5 text-center">م</th>}
+                          <th className="p-2.5">الوصف / Description</th>
+                          {isClassic && <th className="p-2.5 text-center">الوحدة / Unit</th>}
+                          <th className="p-2.5 text-center">الكمية / Qty</th>
+                          {isClassic && <th className="p-2.5 text-center">الأمتار (م²)</th>}
+                          <th className="p-2.5 text-left">الإجمالي / Total</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {previewInvoice.items.map((it, i) => (
+                          <tr
+                            key={i}
+                            style={{
+                              backgroundColor: isClassic && i % 2 === 1 ? '#F1F1F1' : '#FFFFFF',
+                              borderBottom: '1px solid #E5E7EB',
+                            }}
+                          >
+                            {isClassic && <td className="p-2.5 text-center font-mono">{i + 1}</td>}
+                            <td className="p-2.5">
+                              <div className="font-bold">{it.name}</div>
+                              {it.dimensions && (
+                                <div className="text-[11px]" style={{ color: mutedColor }}>{it.dimensions}</div>
+                              )}
+                            </td>
+                            {isClassic && <td className="p-2.5 text-center">كارتون</td>}
+                            <td className="p-2.5 text-center font-mono">{it.cartons}</td>
+                            {isClassic && <td className="p-2.5 text-center font-mono">{it.sqm}</td>}
+                            <td className="p-2.5 text-left font-mono font-bold">{formatIQD(it.lineTotal)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* Totals & Notes */}
+                  <div className="mt-6 flex flex-col justify-between gap-5 sm:flex-row">
+                    <div className="max-w-sm text-xs leading-relaxed">
+                      <p className="mb-1 font-bold text-[#000000]">شروط الدفع والملاحظات:</p>
+                      <p style={{ color: mutedColor }}>
+                        • {settings.invoiceFooterNote || 'يُرجى فحص الكمية والمقاس ودرجة اللون عند الاستلام.'}
+                      </p>
+                    </div>
+                    <div
+                      className={`w-full text-xs sm:w-72 ${isClassic ? 'border border-black' : ''}`}
+                    >
+                      <div className="flex justify-between px-3 py-1.5">
+                        <span style={{ color: mutedColor }}>المجموع الفرعي:</span>
+                        <span className="font-mono" dir="ltr">{formatCurrencyAmount(previewInvoice.subtotal, settings.currency)}</span>
+                      </div>
+                      {previewInvoice.discount > 0 && (
+                        <div className="flex justify-between px-3 py-1.5">
+                          <span style={{ color: mutedColor }}>الخصم:</span>
+                          <span className="font-mono text-red-700" dir="ltr">{formatCurrencyAmount(previewInvoice.discount, settings.currency)}</span>
+                        </div>
+                      )}
+                      <div className="flex justify-between px-3 py-1.5">
+                        <span style={{ color: mutedColor }}>المدفوع:</span>
+                        <span className="font-mono text-emerald-700" dir="ltr">{formatCurrencyAmount(previewInvoice.paidAmount, settings.currency)}</span>
+                      </div>
+                      <div className="flex justify-between px-3 py-1.5">
+                        <span style={{ color: mutedColor }}>المتبقي:</span>
+                        <span className="font-mono text-red-700" dir="ltr">{formatCurrencyAmount(previewInvoice.remainingAmount, settings.currency)}</span>
+                      </div>
+                      <div
+                        className="flex justify-between px-3 py-2.5 text-sm font-bold"
+                        style={
+                          isClassic
+                            ? { backgroundColor: '#048A81', color: '#FFFFFF' }
+                            : { borderTop: `2px solid ${accentBorder}`, color: accentBorder }
+                        }
+                      >
+                        <span>المجموع النهائي:</span>
+                        <span className="font-mono" dir="ltr">{formatCurrencyAmount(previewInvoice.finalTotal, settings.currency)}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Footer */}
+                  <div
+                    className="mt-8 border-t pt-3 text-center"
+                    style={{ borderColor: isClassic ? '#6C757D' : '#E5E7EB' }}
+                  >
+                    <p
+                      className="text-sm font-bold"
+                      style={{ color: isClassic || isModern ? '#000000' : '#1E3D58' }}
+                    >
+                      {thankText}
+                    </p>
+                    <p
+                      className="mt-0.5 text-[10px]"
+                      dir="ltr"
+                      style={{ color: mutedColor, fontFamily: "'IBM Plex Sans Arabic', sans-serif" }}
+                    >
+                      Thank you for your business • {settings.storeName}
+                    </p>
+                  </div>
+
+                  <div className="no-print mt-6 flex flex-wrap gap-2" style={{ fontFamily: "'IBM Plex Sans Arabic', sans-serif" }}>
+                    <button
+                      type="button"
+                      disabled={exportingPdf}
+                      onClick={async () => {
+                        setExportingPdf(true);
+                        try {
+                          await exportInvoicePdf(previewInvoice, settings, undefined, products, pdfTemplate);
+                        } finally {
+                          setExportingPdf(false);
+                        }
+                      }}
+                      className="flex items-center gap-1.5 bg-[#1E1D1B] px-5 py-2 text-xs text-white disabled:opacity-50"
+                    >
+                      <FileDown className="h-3.5 w-3.5" /> {exportingPdf ? 'جارٍ التجهيز...' : 'تصدير PDF (على جهازك)'}
+                    </button>
+                    <button type="button" onClick={() => window.print()} className="flex items-center gap-1.5 border border-[#1E1D1B] px-4 py-2 text-xs">
+                      <Printer className="h-3.5 w-3.5" /> طباعة مباشرة
+                    </button>
+                    <button type="button" onClick={() => setPreviewInvoice(null)} className="border border-[#D4D0C8] px-4 py-2 text-xs">إغلاق</button>
+                  </div>
                 </div>
               </div>
-              <div className="my-5 text-xs space-y-1">
-                <p><strong>العميل:</strong> {previewInvoice.customerName}</p>
-                <p><strong>الهاتف:</strong> <span dir="ltr" className="font-mono">{previewInvoice.customerPhone}</span></p>
-                <p><strong>العنوان:</strong> {previewInvoice.customerAddress}</p>
-              </div>
-              <table className="w-full border border-[#E2DFD9] text-right text-xs">
-                <thead className="bg-[#FAF9F6]">
-                  <tr>
-                    <th className="p-2.5">المنتج</th>
-                    <th className="p-2.5">القياس</th>
-                    <th className="p-2.5">الكارتونات</th>
-                    <th className="p-2.5">الأمتار (م²)</th>
-                    <th className="p-2.5">سعر الوحدة</th>
-                    <th className="p-2.5">الإجمالي</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E2DFD9]">
-                  {previewInvoice.items.map((it, i) => (
-                    <tr key={i}>
-                      <td className="p-2.5">{it.name}</td>
-                      <td className="p-2.5">{it.dimensions}</td>
-                      <td className="p-2.5 font-mono">{it.cartons}</td>
-                      <td className="p-2.5 font-mono">{it.sqm}</td>
-                      <td className="p-2.5 font-mono">{formatIQD(it.unitPrice)}</td>
-                      <td className="p-2.5 font-mono">{formatIQD(it.lineTotal)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              <div className="mt-5 flex justify-end">
-                <div className="w-72 space-y-1.5 text-xs">
-                  <div className="flex justify-between"><span>المجموع:</span><span className="font-mono">{formatCurrencyAmount(previewInvoice.subtotal, settings.currency)}</span></div>
-                  <div className="flex justify-between"><span>الخصم:</span><span className="font-mono">{formatCurrencyAmount(previewInvoice.discount, settings.currency)}</span></div>
-                  <div className="flex justify-between border-t border-[#E2DFD9] pt-1.5 text-sm font-bold"><span>الإجمالي النهائي:</span><span className="font-mono">{formatCurrencyAmount(previewInvoice.finalTotal, settings.currency)}</span></div>
-                  <div className="flex justify-between"><span>المدفوع:</span><span className="font-mono">{formatCurrencyAmount(previewInvoice.paidAmount, settings.currency)}</span></div>
-                  <div className="flex justify-between text-red-700"><span>المتبقي:</span><span className="font-mono">{formatCurrencyAmount(previewInvoice.remainingAmount, settings.currency)}</span></div>
-                </div>
-              </div>
-              {settings.invoiceFooterNote && (
-                <p className="mt-5 border-t border-[#E2DFD9] pt-3 text-center text-[11px] text-[#6B6760]">
-                  {settings.invoiceFooterNote}
-                </p>
-              )}
-              <div className="no-print mt-6 flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  disabled={exportingPdf}
-                  onClick={async () => {
-                    setExportingPdf(true);
-                    try {
-                      await exportInvoicePdf(previewInvoice, settings, undefined, products);
-                    } finally {
-                      setExportingPdf(false);
-                    }
-                  }}
-                  className="flex items-center gap-1.5 bg-[#1E1D1B] px-5 py-2 text-xs text-white disabled:opacity-50"
-                >
-                  <FileDown className="h-3.5 w-3.5" /> {exportingPdf ? 'جارٍ التجهيز...' : 'تصدير PDF (على جهازك)'}
-                </button>
-                <button type="button" onClick={() => window.print()} className="flex items-center gap-1.5 border border-[#1E1D1B] px-4 py-2 text-xs">
-                  <Printer className="h-3.5 w-3.5" /> طباعة مباشرة
-                </button>
-                <button type="button" onClick={() => setPreviewInvoice(null)} className="border border-[#D4D0C8] px-4 py-2 text-xs">إغلاق</button>
-              </div>
-            </div>
-          )}
+            );
+          })()}
 
           <div className="overflow-x-auto border border-[#E2DFD9] bg-white">
             <table className="w-full text-right text-xs">
@@ -810,7 +1043,7 @@ export function AdminAccountingTab({
                             onClick={async () => {
                               setExportingPdf(true);
                               try {
-                                await exportInvoicePdf(inv, settings, undefined, products);
+                                await exportInvoicePdf(inv, settings, undefined, products, pdfTemplate);
                               } finally {
                                 setExportingPdf(false);
                               }

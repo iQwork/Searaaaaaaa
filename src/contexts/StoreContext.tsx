@@ -5,9 +5,14 @@ import {
   limit,
   onSnapshot,
   query,
-  where,
 } from 'firebase/firestore';
 import { db, DEFAULT_WHATSAPP_NUMBER } from '../firebase';
+import {
+  fetchMainPricingSmart,
+  fetchPublicCatalogSmart,
+  readLocalMainPricing,
+  readLocalPublicCatalog,
+} from '../services/catalogCacheService';
 import type {
   AdvertisementRecord,
   CartItem,
@@ -53,6 +58,18 @@ export const DEFAULT_SETTINGS: SystemSettingsRecord = {
   ordersEnabled: true,
 };
 
+function detectIsBranchRoute(): boolean {
+  if (typeof window === 'undefined') return false;
+  const path = window.location.pathname || '';
+  const hash = window.location.hash || '';
+  const search = window.location.search || '';
+  if (/\/b\/[^/]+/.test(path)) return true;
+  if (/^#\/b\/[^/]+/.test(hash)) return true;
+  if (search.includes('branch=')) return true;
+  if (hash.includes('branch=')) return true;
+  return false;
+}
+
 interface StoreContextValue {
   settings: SystemSettingsRecord;
   categories: CategoryRecord[];
@@ -74,30 +91,51 @@ const StoreContext = createContext<StoreContextValue | null>(null);
 export function StoreProvider({ children }: { children: React.ReactNode }) {
   const { authReady, role } = useAuth();
   const [settings, setSettings] = useState<SystemSettingsRecord>(DEFAULT_SETTINGS);
-  const [categories, setCategories] = useState<CategoryRecord[]>([]);
-  const [products, setProducts] = useState<ProductRecord[]>([]);
-  const [pricingMap, setPricingMap] = useState<Record<string, ProductPricingRecord>>({});
-  const [ads, setAds] = useState<AdvertisementRecord[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
+
+  // Instant 0ms hydration from local browser snapshot before network completes
+  const initialLocal = readLocalPublicCatalog();
+  const initialLocalPricing = detectIsBranchRoute() ? null : readLocalMainPricing();
+
+  const [categories, setCategories] = useState<CategoryRecord[]>(initialLocal?.categories || []);
+  const [products, setProducts] = useState<ProductRecord[]>(initialLocal?.products || []);
+  const [pricingMap, setPricingMap] = useState<Record<string, ProductPricingRecord>>(
+    initialLocalPricing?.pricingMap || {}
+  );
+  const [ads, setAds] = useState<AdvertisementRecord[]>(initialLocal?.ads || []);
+  const [loading, setLoading] = useState(!initialLocal);
   const [error, setError] = useState<string | null>(null);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [subVersion, setSubVersion] = useState(0);
+  const [isBranchUrl, setIsBranchUrl] = useState<boolean>(() => detectIsBranchRoute());
 
   const pricingReadyRef = useRef(false);
   const isPrivileged = role === 'root_owner' || role === 'main_admin';
 
+  // Track SPA route changes so branch links skip loading main store pricing
+  useEffect(() => {
+    const syncRoute = () => setIsBranchUrl(detectIsBranchRoute());
+    window.addEventListener('popstate', syncRoute);
+    window.addEventListener('hashchange', syncRoute);
+    return () => {
+      window.removeEventListener('popstate', syncRoute);
+      window.removeEventListener('hashchange', syncRoute);
+    };
+  }, []);
+
   // Keep global document accent variable live across every page without refresh
   useEffect(() => {
-    const accent = settings.accentColor && /^#[0-9a-fA-F]{6}$/.test(settings.accentColor.trim())
-      ? settings.accentColor.trim()
-      : '#1E1D1B';
+    const accent =
+      settings.accentColor && /^#[0-9a-fA-F]{6}$/.test(settings.accentColor.trim())
+        ? settings.accentColor.trim()
+        : '#1E1D1B';
     document.documentElement.style.setProperty('--store-accent', accent);
     if (settings.storeName) {
       document.title = `${settings.storeName} — منظومة تجارة السيراميك والبورسلان`;
     }
   }, [settings.accentColor, settings.storeName]);
 
-  // Real-time listener for systemSettings/global (zero refresh propagation!)
+  // 1) Tiny single-doc live listener for systemSettings/global (carries instant toggles + cache version!)
   useEffect(() => {
     if (!authReady) return;
     setError(null);
@@ -112,74 +150,101 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         } else {
           setSettings(DEFAULT_SETTINGS);
         }
+        setSettingsLoaded(true);
         setLoading(false);
       },
       () => {
         setSettings(DEFAULT_SETTINGS);
+        setSettingsLoaded(true);
         setLoading(false);
       }
     );
     return () => unsubSettings();
   }, [authReady, subVersion]);
 
-  // Real-time listeners for categories, products, and advertisements
+  // 2) Catalog loading:
+  //    - Admins/Owners: live listeners (limit 500) to see drafts immediately
+  //    - Public visitors (main store + all 20+ sales links): Smart Versioned Snapshot + localStorage (0 reads on repeat visits!)
   useEffect(() => {
     if (!authReady) return;
 
-    const catQ = isPrivileged
-      ? query(collection(db, 'categories'), limit(80))
-      : query(collection(db, 'categories'), where('isVisible', '==', true), limit(80));
-    const unsubCats = onSnapshot(
-      catQ,
-      (snap) => {
-        const cats = snap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as Omit<CategoryRecord, 'id'>) }))
-          .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
-        setCategories(cats);
-      },
-      (err) => setError(err.message)
-    );
+    if (isPrivileged) {
+      const unsubCats = onSnapshot(
+        query(collection(db, 'categories'), limit(120)),
+        (snap) => {
+          const cats = snap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as Omit<CategoryRecord, 'id'>) }))
+            .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+          setCategories(cats);
+        },
+        (err) => setError(err.message)
+      );
 
-    const prodQ = isPrivileged
-      ? query(collection(db, 'products'), limit(150))
-      : query(collection(db, 'products'), where('isPublished', '==', true), limit(150));
-    const unsubProds = onSnapshot(
-      prodQ,
-      (snap) => {
-        setProducts(
-          snap.docs.map((d) => ({
-            id: d.id,
-            ...(d.data() as Omit<ProductRecord, 'id'>),
-          }))
-        );
-      },
-      (err) => setError(err.message)
-    );
+      const unsubProds = onSnapshot(
+        query(collection(db, 'products'), limit(500)),
+        (snap) => {
+          setProducts(
+            snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<ProductRecord, 'id'>),
+            }))
+          );
+        },
+        (err) => setError(err.message)
+      );
 
-    const adsQ = isPrivileged
-      ? query(collection(db, 'advertisements'), limit(50))
-      : query(collection(db, 'advertisements'), where('isActive', '==', true), limit(50));
-    const unsubAds = onSnapshot(
-      adsQ,
-      (snap) => {
-        const list = snap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as Omit<AdvertisementRecord, 'id'>) }))
-          .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
-        setAds(list);
-      },
-      () => setAds([])
-    );
+      const unsubAds = onSnapshot(
+        query(collection(db, 'advertisements'), limit(80)),
+        (snap) => {
+          const list = snap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as Omit<AdvertisementRecord, 'id'>) }))
+            .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+          setAds(list);
+        },
+        () => setAds([])
+      );
+
+      return () => {
+        unsubCats();
+        unsubProds();
+        unsubAds();
+      };
+    }
+
+    if (!settingsLoaded) return;
+
+    let cancelled = false;
+    void fetchPublicCatalogSmart(settings.catalogVersion, subVersion > 0)
+      .then((res) => {
+        if (cancelled) return;
+        setCategories(res.categories);
+        setProducts(res.products);
+        setAds(res.ads);
+        setLoading(false);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : String(err));
+        setLoading(false);
+      });
 
     return () => {
-      unsubCats();
-      unsubProds();
-      unsubAds();
+      cancelled = true;
     };
-  }, [authReady, isPrivileged, subVersion]);
+  }, [authReady, isPrivileged, settingsLoaded, settings.catalogVersion, subVersion]);
 
-  // Real-time listener for productPricing — strictly subscribed ONLY when authorized or globally shown
+  // 3) Main-store pricing:
+  //    - SKIPPED completely on branch/sales-point links (/b/:slug) to save 100% of main pricing reads!
+  //    - Admins: live listener (limit 500)
+  //    - Public main-store visitors: 1 tiny tuple snapshot doc (~7-9 KB) + localStorage version cache!
   useEffect(() => {
     if (!authReady) return;
+    if (!isPrivileged && isBranchUrl) {
+      setPricingMap({});
+      pricingReadyRef.current = false;
+      return;
+    }
+
     const canReadPricing = isPrivileged || settings.showMainStorePrices;
     if (!canReadPricing) {
       setPricingMap({});
@@ -188,23 +253,42 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    const unsubPricing = onSnapshot(
-      query(collection(db, 'productPricing'), limit(150)),
-      (snap) => {
-        const map: Record<string, ProductPricingRecord> = {};
-        for (const d of snap.docs) {
-          map[d.id] = d.data() as ProductPricingRecord;
+    if (isPrivileged) {
+      const unsubPricing = onSnapshot(
+        query(collection(db, 'productPricing'), limit(500)),
+        (snap) => {
+          const map: Record<string, ProductPricingRecord> = {};
+          for (const d of snap.docs) {
+            map[d.id] = d.data() as ProductPricingRecord;
+          }
+          setPricingMap(map);
+          pricingReadyRef.current = true;
+        },
+        () => {
+          setPricingMap({});
         }
+      );
+      return () => unsubPricing();
+    }
+
+    if (!settingsLoaded) return;
+
+    let cancelled = false;
+    void fetchMainPricingSmart(settings.pricingVersion, subVersion > 0)
+      .then((map) => {
+        if (cancelled) return;
         setPricingMap(map);
         pricingReadyRef.current = true;
-      },
-      () => {
+      })
+      .catch(() => {
+        if (cancelled) return;
         setPricingMap({});
-      }
-    );
+      });
 
-    return () => unsubPricing();
-  }, [authReady, isPrivileged, settings.showMainStorePrices, subVersion]);
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, isPrivileged, isBranchUrl, settingsLoaded, settings.showMainStorePrices, settings.pricingVersion, subVersion]);
 
   // Keep cart item prices synchronized with live pricing updates
   useEffect(() => {

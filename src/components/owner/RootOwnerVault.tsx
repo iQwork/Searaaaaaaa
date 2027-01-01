@@ -17,6 +17,7 @@ import { auth, db, ROOT_OWNER_EMAIL, writeAuditLog } from '../../firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { useStore } from '../../contexts/StoreContext';
 import { initializeStorefrontCatalog } from '../../services/firestoreService';
+import { rebuildAllCaches } from '../../services/catalogCacheService';
 import type {
   AdminPermissions,
   AdministratorRecord,
@@ -41,7 +42,7 @@ import { BranchPricingEditor } from '../common/BranchPricingEditor';
 
 const PERM_LABELS: { key: keyof AdminPermissions; label: string }[] = [
   { key: 'canTogglePrices', label: 'إظهار وإخفاء أسعار المتجر الرئيسي' },
-  { key: 'canManageBranches', label: 'إنشاء وإدارة الفروع والروابط الفرعية' },
+  { key: 'canManageBranches', label: 'تعديل واجهات المبيعات الحالية فقط (دون إنشاء/حذف)' },
   { key: 'canManageBranchPricing', label: 'تعديل أسعار الفروع الخاصة' },
   { key: 'canManageCatalog', label: 'إدارة المنتجات والأقسام' },
   { key: 'canManageInventory', label: 'إدارة المخزون والحركات' },
@@ -64,7 +65,7 @@ const DEFAULT_ADMIN_PERMS: AdminPermissions = {
 };
 
 export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => void }) {
-  const { user, role, vaultToken, setVaultToken, signInWithGoogle, logout } = useAuth();
+  const { user, role, vaultToken, setVaultToken, signInWithEmail, logout } = useAuth();
   const { products, settings, refreshCatalog } = useStore();
 
   const [vaultStatus, setVaultStatus] = useState<{
@@ -75,11 +76,15 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
   const [confirmCode, setConfirmCode] = useState('');
   const [gateError, setGateError] = useState('');
   const [gateLoading, setGateLoading] = useState(false);
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [loginErr, setLoginErr] = useState('');
 
   const [tab, setTab] = useState<'admins' | 'branches' | 'pricing' | 'settings' | 'setup'>('admins');
   const [sDraft, setSDraft] = useState<SystemSettingsRecord>(settings);
   const [settingsDirty, setSettingsDirty] = useState(false);
   const [toggleBusy, setToggleBusy] = useState<string | null>(null);
+  const [cacheBusy, setCacheBusy] = useState(false);
 
   useEffect(() => {
     if (!settingsDirty) setSDraft(settings);
@@ -164,7 +169,7 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
         getDocs(query(collection(db, 'branches'), limit(100))),
         getDocs(query(collection(db, 'branchUsers'), limit(100))),
         getDocs(query(collection(db, 'pendingInvites'), limit(150))),
-        getDocs(query(collection(db, 'branchPricing'), limit(300))),
+        getDocs(query(collection(db, 'branchPricing'), limit(500))),
         getDocs(query(collection(db, 'orders'), limit(120))),
       ]);
       setAdmins(aSnap.docs.map((d) => d.data() as AdministratorRecord));
@@ -286,7 +291,7 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
       });
       setAdminEmail('');
       setAdminName('');
-      setNotice(`تم تفعيل دعوة المدير (${cleanEmail})! بمجرد دخوله بحساب Google عبر /admin ستُمنح له الصلاحيات تلقائياً.`);
+      setNotice(`تم تفعيل حساب المدير (${cleanEmail})! بمجرد دخوله بالبريد وكلمة المرور عبر /admin ستُمنح له الصلاحيات تلقائياً.`);
       await loadVaultData();
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'فشل إنشاء دعوة المدير.');
@@ -320,6 +325,11 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
   const handleCreateBranch = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
+    const maxAllowed = Math.max(1, Number(sDraft.maxBranches ?? settings.maxBranches ?? 20));
+    if (branches.length >= maxAllowed) {
+      setNotice(`بلغت الحد الأقصى للفروع (${maxAllowed}). ارفع الحد الأقصى أولاً من أعلى قسم الفروع.`);
+      return;
+    }
     const slug = sanitizeDocId(branchSlug, 'branch');
     try {
       await setDoc(doc(db, 'branches', slug), {
@@ -461,7 +471,7 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
       });
       setBuEmail('');
       setBuName('');
-      setNotice(`تم تفعيل دعوة صاحب الفرع (${cleanEmail})! بمجرد دخوله بحساب Google عبر /branch-portal سُيربط بالفرع تلقائياً.`);
+      setNotice(`تم تفعيل حساب صاحب الفرع (${cleanEmail})! بمجرد دخوله بالبريد وكلمة المرور عبر /branch-portal سيُربط بالفرع تلقائياً.`);
       await loadVaultData();
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'فشل إنشاء دعوة صاحب الفرع.');
@@ -599,6 +609,7 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
           showProducts: sDraft.showProducts,
           adsEnabled: sDraft.adsEnabled !== false,
           ordersEnabled: sDraft.ordersEnabled,
+          maxBranches: Math.max(1, Math.min(500, Math.round(Number(sDraft.maxBranches ?? 20) || 20))),
           allowWhatsAppWhenPricesShown: sDraft.allowWhatsAppWhenPricesShown !== false,
           updatedAt: serverTimestamp(),
         },
@@ -643,18 +654,44 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
           </div>
 
           {!user ? (
-            <div className="mt-8 space-y-4">
-              <p className="text-xs leading-relaxed text-[#B5B0A6]">
-                هذه الواجهة مخصصة حصراً للمالك التقني للنظام ({ROOT_OWNER_EMAIL}). سجّل الدخول بحساب Google الموثّق للمتابعة.
-              </p>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setLoginErr('');
+                try {
+                  await signInWithEmail(loginEmail, loginPassword);
+                } catch {
+                  setLoginErr('بيانات الدخول غير صحيحة.');
+                }
+              }}
+              className="mt-7 space-y-3"
+            >
+              <input
+                type="email"
+                required
+                placeholder="البريد الإلكتروني"
+                value={loginEmail}
+                onChange={(e) => setLoginEmail(e.target.value)}
+                dir="ltr"
+                className="w-full border border-[#3E3B35] bg-[#141311] px-3 py-2.5 text-sm text-white focus:border-[#D8CBB8] focus:outline-none"
+              />
+              <input
+                type="password"
+                required
+                placeholder="كلمة المرور"
+                value={loginPassword}
+                onChange={(e) => setLoginPassword(e.target.value)}
+                dir="ltr"
+                className="w-full border border-[#3E3B35] bg-[#141311] px-3 py-2.5 text-sm text-white focus:border-[#D8CBB8] focus:outline-none"
+              />
+              {loginErr && <p className="text-xs text-red-300">{loginErr}</p>}
               <button
-                type="button"
-                onClick={() => signInWithGoogle()}
+                type="submit"
                 className="w-full bg-[#F7F6F3] py-3 text-sm font-medium text-[#171717] transition hover:bg-white"
               >
-                تسجيل الدخول بحساب Google الموثّق
+                دخول
               </button>
-            </div>
+            </form>
           ) : role !== 'root_owner' ? (
             <div className="mt-8 space-y-4">
               <p className="border border-red-900/50 bg-red-950/40 p-3 text-xs text-red-200">
@@ -813,12 +850,12 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
                 دعوة / إضافة مدير رئيسي (تفعيل فوري)
               </h2>
               <p className="text-xs leading-relaxed text-[#A39E93]">
-                أدخل البريد الإلكتروني والاسم فقط (دون الحاجة لأي UID أو إعدادات خارجية). بمجرد تسجيل دخوله بحساب Google في <span className="font-mono" dir="ltr">/admin</span> تُفعَّل صلاحياته تلقائياً.
+                أدخل البريد الإلكتروني والاسم فقط (دون الحاجة لأي UID). بمجرد دخوله بالبريد وكلمة المرور في <span className="font-mono" dir="ltr">/admin</span> تُفعَّل صلاحياته تلقائياً.
               </p>
               <input
                 required
                 type="email"
-                placeholder="البريد الإلكتروني (Google)"
+                placeholder="البريد الإلكتروني"
                 value={adminEmail}
                 onChange={(e) => setAdminEmail(e.target.value)}
                 dir="ltr"
@@ -937,7 +974,49 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
         )}
 
         {tab === 'branches' && (
-          <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
+          <div className="space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-4 border border-[#2E2C28] bg-[#1C1A17] p-5">
+              <div>
+                <h2 className="text-sm font-semibold text-[#D8CBB8]">التحكم الحصري بعدد الفروع وحساباتها (صلاحية المبرمج فقط)</h2>
+                <p className="mt-1 text-xs text-[#A39E93]">
+                  الفروع المستخدمة حالياً: <span className="font-mono font-semibold text-white">{branches.length}</span> من أصل{' '}
+                  <span className="font-mono font-semibold text-white">{Math.max(1, Number(sDraft.maxBranches ?? settings.maxBranches ?? 20))}</span>
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <label className="text-xs text-[#C4BFB5]">الحد الأقصى:</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={500}
+                  value={numInputValue(sDraft.maxBranches ?? settings.maxBranches ?? 20)}
+                  onChange={(e) =>
+                    updateSDraft((d) => ({
+                      ...d,
+                      maxBranches: Math.max(1, Math.min(500, Math.round(parseNumInput(e.target.value) || 1))),
+                    }))
+                  }
+                  className="w-24 border border-[#3E3B35] bg-[#141311] px-3 py-1.5 font-mono text-sm text-white"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const nextMax = Math.max(1, Math.min(500, Math.round(Number(sDraft.maxBranches ?? settings.maxBranches ?? 20) || 20)));
+                    await updateDoc(doc(db, 'systemSettings', 'global'), {
+                      maxBranches: nextMax,
+                      updatedAt: serverTimestamp(),
+                    });
+                    setSettingsDirty(false);
+                    setNotice(`تم تحديث الحد الأقصى لعدد الفروع إلى ${nextMax}.`);
+                  }}
+                  className="bg-[#F7F6F3] px-4 py-1.5 text-xs font-medium text-[#171717] hover:bg-white"
+                >
+                  حفظ الحد
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
             <div className="space-y-6 lg:col-span-5">
               <form onSubmit={handleCreateBranch} className="space-y-3 border border-[#2E2C28] bg-[#1C1A17] p-6">
                 <h2 className="text-base font-semibold">إنشاء رابط فرع مستقل</h2>
@@ -994,12 +1073,12 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
               <form onSubmit={handleCreateBranchUser} className="space-y-3 border border-[#2E2C28] bg-[#1C1A17] p-6">
                 <h2 className="text-base font-semibold">دعوة صاحب فرع (تفعيل فوري دون UID)</h2>
                 <p className="text-[11px] leading-relaxed text-[#A39E93]">
-                  أدخل بريد صاحب الفرع واختر فرعه فقط. بمجرد دخوله بحساب Google عبر <span className="font-mono" dir="ltr">/branch-portal</span> يُربط تلقائياً.
+                  أدخل بريد صاحب الفرع واختر فرعه فقط. بمجرد دخوله بالبريد وكلمة المرور عبر <span className="font-mono" dir="ltr">/branch-portal</span> يُربط تلقائياً.
                 </p>
                 <input
                   required
                   type="email"
-                  placeholder="البريد الإلكتروني (Google)"
+                  placeholder="البريد الإلكتروني"
                   value={buEmail}
                   onChange={(e) => setBuEmail(e.target.value)}
                   dir="ltr"
@@ -1244,6 +1323,7 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
               )}
             </div>
           </div>
+          </div>
         )}
 
         {tab === 'pricing' && (
@@ -1358,9 +1438,31 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
               <textarea rows={2} placeholder="سياسة الإرجاع" value={sDraft.returnPolicy || ''} onChange={(e) => updateSDraft((d) => ({ ...d, returnPolicy: e.target.value }))} className="border border-[#3E3B35] bg-[#141311] px-3 py-2 text-xs text-white sm:col-span-2" />
             </div>
 
-            <button type="submit" className="bg-[#F7F6F3] px-8 py-3 text-sm font-medium text-[#171717] hover:bg-white">
-              حفظ جميع إعدادات المتجر الرئيسية
-            </button>
+            <div className="flex flex-wrap items-center gap-3">
+              <button type="submit" className="bg-[#F7F6F3] px-8 py-3 text-sm font-medium text-[#171717] hover:bg-white">
+                حفظ جميع إعدادات المتجر الرئيسية
+              </button>
+              <button
+                type="button"
+                disabled={cacheBusy}
+                onClick={async () => {
+                  setCacheBusy(true);
+                  try {
+                    const res = await rebuildAllCaches();
+                    setNotice(
+                      `تم بناء الكاش المضغوط بالكامل: ${res.productsCount} منتج (${res.publicKb} KB)، ${res.mainPricesCount} سعر (${res.mainPricesKb} KB)، و${res.branchesUpdated} واجهة مبيعات.`
+                    );
+                  } catch (err) {
+                    setNotice(err instanceof Error ? err.message : 'تعذر بناء الكاش.');
+                  } finally {
+                    setCacheBusy(false);
+                  }
+                }}
+                className="border border-emerald-700 bg-emerald-950/60 px-6 py-3 text-xs font-semibold text-emerald-100 hover:bg-emerald-900/70 disabled:opacity-50"
+              >
+                {cacheBusy ? 'جارٍ ضغط وبناء الكاش...' : 'تحديث وتسريع الكاش (تقليل القراءات)'}
+              </button>
+            </div>
           </form>
         )}
 
