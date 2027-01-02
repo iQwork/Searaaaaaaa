@@ -1,11 +1,16 @@
 import { useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  Check,
+  Box,
+  FileText,
+  Layers,
   MessageCircle,
   Package,
+  QrCode,
+  Ruler,
   ShieldCheck,
   ShoppingBag,
+  Sparkles,
   Truck,
   X,
 } from 'lucide-react';
@@ -36,8 +41,9 @@ interface ProductDetailModalProps {
   branchSlug?: string | null;
   branchLabel?: string;
   onClose: () => void;
-  onAddToCart: (product: ProductRecord, unit: SaleUnit, qty: number) => void;
+  onAddToCart: (product: ProductRecord, unit: SaleUnit, qty: number, sourceRect?: DOMRect | null) => void;
   onRequestBranchOrder?: (product: ProductRecord, unit: SaleUnit, qty: number) => void;
+  onTryInRoom?: (product: ProductRecord) => void;
 }
 
 type DetailTab = 'description' | 'specs' | 'barcode';
@@ -55,6 +61,7 @@ export function ProductDetailModal({
   onClose,
   onAddToCart,
   onRequestBranchOrder,
+  onTryInRoom,
 }: ProductDetailModalProps) {
   const [selectedImageIdx, setSelectedImageIdx] = useState(0);
   const [saleUnit, setSaleUnit] = useState<SaleUnit>('carton');
@@ -86,8 +93,10 @@ export function ProductDetailModal({
         : 0
       : 0;
 
-  const handleAdd = () => {
-    onAddToCart(product, saleUnit, Math.max(1, quantity));
+  const handleAdd = (e?: React.MouseEvent<HTMLButtonElement>) => {
+    const safeQty = saleUnit === 'sqm' ? Math.max(0.1, quantity) : Math.max(1, Math.round(quantity));
+    const rect = e?.currentTarget.getBoundingClientRect() ?? null;
+    onAddToCart(product, saleUnit, safeQty, rect);
     setAddedToast(true);
     setTimeout(() => setAddedToast(false), 1800);
   };
@@ -239,10 +248,15 @@ export function ProductDetailModal({
                     <span className="text-xs font-semibold text-[#344054]">الكمية المطلوبة</span>
                     <QuantityStepper
                       value={quantity}
-                      min={1}
-                      step={saleUnit === 'sqm' ? 0.5 : 1}
+                      min={saleUnit === 'sqm' ? 0.1 : 1}
+                      step={saleUnit === 'sqm' ? 0.25 : 1}
+                      allowDecimal={saleUnit === 'sqm'}
                       unitLabel={SALE_UNIT_LABELS[saleUnit]}
-                      onChange={(next) => setQuantity(Math.max(1, next))}
+                      onChange={(next) =>
+                        setQuantity(
+                          saleUnit === 'sqm' ? Math.max(0.1, next) : Math.max(1, Math.round(next))
+                        )
+                      }
                     />
                   </div>
 
@@ -288,14 +302,14 @@ export function ProductDetailModal({
                   {hasVisiblePrice ? (
                     <button
                       type="button"
-                      onClick={handleAdd}
-                      className={`flex h-12 flex-1 items-center justify-center gap-2 rounded-lg px-6 text-sm font-semibold text-white shadow-[0_1px_2px_rgba(16,24,40,0.05)] transition ${
+                      onClick={(e) => handleAdd(e)}
+                      className={`flex h-12 flex-1 items-center justify-center gap-2 rounded-lg px-6 text-sm font-semibold text-white shadow-[0_1px_2px_rgba(16,24,40,0.05)] transition active:scale-[0.98] ${
                         addedToast
                           ? 'bg-[#12B76A]'
                           : 'bg-[#465FFF] hover:bg-[#3641F5]'
                       }`}
                     >
-                      {addedToast ? <Check className="h-4 w-4" /> : <ShoppingBag className="h-4 w-4" />}
+                      <ShoppingBag className="h-4 w-4" />
                       {addedToast ? 'تمت الإضافة إلى السلة' : 'إضافة إلى السلة'}
                     </button>
                   ) : isBranchMode && onRequestBranchOrder ? (
@@ -331,6 +345,17 @@ export function ProductDetailModal({
                   )}
                 </div>
 
+                {onTryInRoom && (
+                  <button
+                    type="button"
+                    onClick={() => onTryInRoom(product)}
+                    className="mt-3 flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#C8A97E] bg-gradient-to-l from-[#1E1D1B] to-[#322C24] px-4 text-xs font-bold text-[#F7E8CC] shadow-sm transition hover:brightness-110 active:scale-[0.99]"
+                  >
+                    <Box className="h-4 w-4 text-[#E8BE78]" />
+                    <span>جرّب هذا السيراميك في غرفتك (3D) بمقاساته الحقيقية</span>
+                  </button>
+                )}
+
                 {/* 3-Column Trust Strip matching ProductPage */}
                 <div className="mt-6 grid grid-cols-3 gap-3 border-t border-[#E4E7EC] pt-5 text-center">
                   <div className="flex flex-col items-center gap-1.5">
@@ -349,82 +374,146 @@ export function ProductDetailModal({
               </div>
             </div>
 
-            {/* Bottom Underline Tabs matching danilo62x/ecommerce-react ProductPage */}
-            <div className="mt-8 border-t border-[#E4E7EC] pt-2">
-              <div className="flex gap-6 overflow-x-auto border-b border-[#E4E7EC]">
+            {/* Creative Animated Tabs: Specs / Description / Barcode & QR */}
+            <div className="mt-8 border-t border-[#E4E7EC] pt-5">
+              <div className="inline-flex w-full gap-1.5 overflow-x-auto rounded-2xl border border-[#E4E7EC] bg-[#F4F3EF] p-1.5 sm:w-auto">
                 {[
-                  { id: 'specs' as const, label: 'المواصفات الفنية' },
-                  { id: 'description' as const, label: 'الوصف' },
-                  { id: 'barcode' as const, label: 'الباركود و QR' },
+                  { id: 'specs' as const, label: 'المواصفات الفنية', icon: Ruler },
+                  { id: 'description' as const, label: 'الوصف', icon: FileText },
+                  { id: 'barcode' as const, label: 'الباركود و QR', icon: QrCode },
                 ].map((tab) => {
                   const active = activeTab === tab.id;
+                  const TabIcon = tab.icon;
                   return (
                     <button
                       key={tab.id}
                       type="button"
                       onClick={() => setActiveTab(tab.id)}
-                      className={`whitespace-nowrap border-b-2 py-3 text-sm font-semibold transition ${
-                        active
-                          ? 'border-[#465FFF] text-[#465FFF]'
-                          : 'border-transparent text-[#667085] hover:text-[#101828]'
+                      className={`relative flex shrink-0 items-center gap-2 whitespace-nowrap rounded-xl px-4 py-2.5 text-xs font-semibold transition sm:text-sm ${
+                        active ? 'text-white' : 'text-[#475467] hover:text-[#101828]'
                       }`}
                     >
-                      {tab.label}
+                      {active && (
+                        <motion.span
+                          layoutId="product-modal-active-tab"
+                          transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                          className="absolute inset-0 rounded-xl bg-[#1E1D1B] shadow-md"
+                        />
+                      )}
+                      <TabIcon className="relative z-10 h-4 w-4" />
+                      <span className="relative z-10">{tab.label}</span>
                     </button>
                   );
                 })}
               </div>
 
               <div className="pt-5">
-                {activeTab === 'specs' && (
-                  <dl className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
-                    {[
-                      { label: 'القياس', value: product.dimensions, mono: true },
-                      { label: 'مساحة الكارتون', value: `${product.sqmPerCarton} م²`, mono: true },
-                      { label: 'القطع / كارتون', value: `${product.piecesPerCarton} قطعة`, mono: true },
-                      { label: 'المنشأ', value: product.origin || '—' },
-                      { label: 'اللون', value: product.color || '—' },
-                      { label: 'التشطيب / السطح', value: product.finish || product.design || '—' },
-                      { label: 'الاستخدام', value: product.usage || 'أرضيات وجدران' },
-                      { label: 'العلامة التجارية', value: product.brand || '—' },
-                      { label: 'الحالة', value: AVAILABILITY_LABELS[product.availability] },
-                    ].map((spec) => (
-                      <div
-                        key={spec.label}
-                        className="flex items-center justify-between gap-2 rounded-lg border border-[#E4E7EC] bg-[#F9FAFB] px-3.5 py-2.5 text-xs"
-                      >
-                        <dt className="text-[#667085]">{spec.label}</dt>
-                        <dd
-                          className={`font-semibold text-[#101828] ${
-                            spec.mono ? 'font-mono tabular-nums' : ''
-                          }`}
+                <AnimatePresence mode="wait">
+                  {activeTab === 'specs' && (
+                    <motion.dl
+                      key="tab-specs"
+                      initial={{ opacity: 0, y: 12 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -8 }}
+                      transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
+                      className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2 lg:grid-cols-3"
+                    >
+                      {[
+                        { label: 'القياس', value: product.dimensions, mono: true },
+                        { label: 'مساحة الكارتون', value: `${product.sqmPerCarton} م²`, mono: true },
+                        { label: 'القطع / كارتون', value: `${product.piecesPerCarton} قطعة`, mono: true },
+                        { label: 'المنشأ', value: product.origin || '—' },
+                        { label: 'اللون', value: product.color || '—' },
+                        { label: 'التشطيب / السطح', value: product.finish || product.design || '—' },
+                        { label: 'الاستخدام', value: product.usage || 'أرضيات وجدران' },
+                        { label: 'العلامة التجارية', value: product.brand || '—' },
+                        { label: 'الحالة', value: AVAILABILITY_LABELS[product.availability] },
+                      ].map((spec, idx) => (
+                        <motion.div
+                          key={spec.label}
+                          initial={{ opacity: 0, y: 10 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          transition={{ delay: idx * 0.03, duration: 0.28 }}
+                          className="group relative overflow-hidden rounded-xl border border-[#E2DFD9] bg-gradient-to-br from-white to-[#F7F6F3] p-4 transition hover:-translate-y-0.5 hover:border-[#C8A97E] hover:shadow-md"
                         >
-                          {spec.value}
-                        </dd>
+                          <span className="pointer-events-none absolute inset-y-0 right-0 w-1 bg-[#1E1D1B] opacity-0 transition-opacity group-hover:opacity-100" />
+                          <dt className="flex items-center gap-1.5 text-[11px] font-medium text-[#6B6760]">
+                            <Layers className="h-3 w-3 text-[#C8A97E]" />
+                            {spec.label}
+                          </dt>
+                          <dd
+                            className={`mt-1.5 text-sm font-bold text-[#171717] ${
+                              spec.mono ? 'font-mono tabular-nums' : ''
+                            }`}
+                          >
+                            {spec.value}
+                          </dd>
+                        </motion.div>
+                      ))}
+                    </motion.dl>
+                  )}
+
+                  {activeTab === 'description' && (
+                    <motion.div
+                      key="tab-description"
+                      initial={{ opacity: 0, y: 12 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -8 }}
+                      transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
+                      className="relative overflow-hidden rounded-2xl border border-[#E2DFD9] bg-gradient-to-br from-[#FAF9F6] via-white to-[#F2F0EB] p-6 shadow-sm"
+                    >
+                      <span className="pointer-events-none absolute -left-8 -top-8 h-32 w-32 rounded-full bg-[#C8A97E]/15 blur-2xl" />
+                      <div className="relative">
+                        <p className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#8C6D46]">
+                          <Sparkles className="h-3.5 w-3.5" />
+                          قصة التصميم والمواصفة المعمارية
+                        </p>
+                        <p className="mt-3 max-w-3xl text-sm leading-8 text-[#344054]">
+                          {product.description ||
+                            `بلاط ${product.name} بقياس ${product.dimensions} من منشأ ${product.origin}. يغطي الكارتون الواحد مساحة ${product.sqmPerCarton} م² ويحتوي على ${product.piecesPerCarton} قطعة.`}
+                        </p>
+                        <div className="mt-5 grid grid-cols-2 gap-3 border-t border-[#E2DFD9] pt-4 sm:grid-cols-4">
+                          <div className="rounded-xl bg-white/80 p-3 text-center">
+                            <span className="block text-[10px] text-[#6B6760]">المنشأ</span>
+                            <span className="mt-0.5 block text-xs font-bold text-[#171717]">{product.origin || '—'}</span>
+                          </div>
+                          <div className="rounded-xl bg-white/80 p-3 text-center">
+                            <span className="block text-[10px] text-[#6B6760]">المقاس</span>
+                            <span className="mt-0.5 block font-mono text-xs font-bold text-[#171717]">{product.dimensions}</span>
+                          </div>
+                          <div className="rounded-xl bg-white/80 p-3 text-center">
+                            <span className="block text-[10px] text-[#6B6760]">تغطية الكارتون</span>
+                            <span className="mt-0.5 block font-mono text-xs font-bold text-[#171717]">{product.sqmPerCarton} م²</span>
+                          </div>
+                          <div className="rounded-xl bg-white/80 p-3 text-center">
+                            <span className="block text-[10px] text-[#6B6760]">مساحة القطعة</span>
+                            <span className="mt-0.5 block font-mono text-xs font-bold text-[#171717]">{calc.sqmPerPiece} م²</span>
+                          </div>
+                        </div>
                       </div>
-                    ))}
-                  </dl>
-                )}
+                    </motion.div>
+                  )}
 
-                {activeTab === 'description' && (
-                  <p className="max-w-3xl text-sm leading-relaxed text-[#475467]">
-                    {product.description ||
-                      `بلاط ${product.name} بقياس ${product.dimensions} من منشأ ${product.origin}. يغطي الكارتون الواحد مساحة ${product.sqmPerCarton} م² ويحتوي على ${product.piecesPerCarton} قطعة.`}
-                  </p>
-                )}
-
-                {activeTab === 'barcode' && (
-                  <div className="flex justify-center py-2">
-                    <ProductBarcodeLabel
-                      code={product.barcode}
-                      productName={product.name}
-                      dimensions={product.dimensions}
-                      sku={product.sku}
-                      productId={product.id}
-                      branchSlug={isBranchMode ? branchSlug : null}
-                    />
-                  </div>
-                )}
+                  {activeTab === 'barcode' && (
+                    <motion.div
+                      key="tab-barcode"
+                      initial={{ opacity: 0, scale: 0.96, y: 12 }}
+                      animate={{ opacity: 1, scale: 1, y: 0 }}
+                      exit={{ opacity: 0, scale: 0.97, y: -8 }}
+                      transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
+                      className="flex justify-center py-2"
+                    >
+                      <ProductBarcodeLabel
+                        code={product.barcode}
+                        productName={product.name}
+                        dimensions={product.dimensions}
+                        sku={product.sku}
+                        productId={product.id}
+                        branchSlug={isBranchMode ? branchSlug : null}
+                      />
+                    </motion.div>
+                  )}
+                </AnimatePresence>
               </div>
             </div>
           </div>

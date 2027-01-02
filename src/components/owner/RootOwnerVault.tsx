@@ -43,7 +43,13 @@ import { auth, db, ROOT_OWNER_EMAIL, writeAuditLog } from '../../firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { useStore } from '../../contexts/StoreContext';
 import { initializeStorefrontCatalog } from '../../services/firestoreService';
-import { rebuildAllCaches } from '../../services/catalogCacheService';
+import { singleFlight } from '../../services/browserComputeEngine';
+import { trackFirestoreOp } from '../../services/firestoreQuotaTracker';
+import { useSmartAlertRunner } from '../../services/useSmartAlertRunner';
+import { QuotaUsagePanel } from '../common/QuotaUsagePanel';
+import { GovernorateDeliveryEditor } from '../common/GovernorateDeliveryEditor';
+import { NotificationCenterBell } from '../common/NotificationCenterBell';
+import { NotificationSettingsPanel } from '../common/NotificationSettingsPanel';
 import type {
   AdminPermissions,
   AdministratorRecord,
@@ -68,14 +74,17 @@ import { BranchPricingEditor } from '../common/BranchPricingEditor';
 
 const PERM_LABELS: { key: keyof AdminPermissions; label: string }[] = [
   { key: 'canTogglePrices', label: 'إظهار وإخفاء أسعار المتجر الرئيسي' },
-  { key: 'canManageBranches', label: 'تعديل واجهات المبيعات الحالية فقط (دون إنشاء/حذف)' },
+  { key: 'canManageBranches', label: 'إدارة وإنشاء روابط الفروع وحساباتها (ضمن العدد المسموح)' },
   { key: 'canManageBranchPricing', label: 'تعديل أسعار الفروع الخاصة' },
   { key: 'canManageCatalog', label: 'إدارة المنتجات والأقسام' },
-  { key: 'canManageInventory', label: 'إدارة المخزون والحركات' },
+  { key: 'canManageInventory', label: 'إدارة المخزن والحركات' },
   { key: 'canManageOrders', label: 'إدارة الطلبات والحالات' },
   { key: 'canManageAccounting', label: 'إدارة المحاسبة والمصروفات والفواتير' },
+  { key: 'canManageDebts', label: 'إدارة الديون والأقساط والكفيل القانوني' },
   { key: 'canManageAds', label: 'إدارة الإعلانات والعروض' },
   { key: 'canManageSettings', label: 'تعديل إعدادات المتجر' },
+  { key: 'canUseRoomVisualizer', label: 'ميزة «جرّب السيراميك في غرفتك 3D»' },
+  { key: 'canViewQuotaStats', label: 'مراقبة استهلاك خطة Firestore والحد اليومي' },
 ];
 
 const DEFAULT_ADMIN_PERMS: AdminPermissions = {
@@ -88,6 +97,9 @@ const DEFAULT_ADMIN_PERMS: AdminPermissions = {
   canManageOrders: true,
   canManageAds: true,
   canManageSettings: true,
+  canManageDebts: true,
+  canUseRoomVisualizer: false,
+  canViewQuotaStats: false,
 };
 
 const ALL_ON_PERMS: AdminPermissions = {
@@ -100,6 +112,9 @@ const ALL_ON_PERMS: AdminPermissions = {
   canManageOrders: true,
   canManageAds: true,
   canManageSettings: true,
+  canManageDebts: true,
+  canUseRoomVisualizer: true,
+  canViewQuotaStats: true,
 };
 
 const ALL_OFF_PERMS: AdminPermissions = {
@@ -112,10 +127,13 @@ const ALL_OFF_PERMS: AdminPermissions = {
   canManageOrders: false,
   canManageAds: false,
   canManageSettings: false,
+  canManageDebts: false,
+  canUseRoomVisualizer: false,
+  canViewQuotaStats: false,
 };
 
 const ADMIN_PERM_PRESETS: { id: string; label: string; perms: AdminPermissions }[] = [
-  { id: 'full', label: 'صلاحيات كاملة (9/9)', perms: ALL_ON_PERMS },
+  { id: 'full', label: `صلاحيات كاملة (${PERM_LABELS.length}/${PERM_LABELS.length})`, perms: ALL_ON_PERMS },
   {
     id: 'sales',
     label: 'مبيعات وطلبات',
@@ -123,13 +141,13 @@ const ADMIN_PERM_PRESETS: { id: string; label: string; perms: AdminPermissions }
   },
   {
     id: 'inventory',
-    label: 'مخزون وكتالوج',
+    label: 'مخزن وكتالوج',
     perms: { ...ALL_OFF_PERMS, canManageCatalog: true, canManageInventory: true },
   },
   {
     id: 'accounting',
-    label: 'محاسب ومالية',
-    perms: { ...ALL_OFF_PERMS, canManageAccounting: true, canManageOrders: true },
+    label: 'محاسب وديون وأقساط',
+    perms: { ...ALL_OFF_PERMS, canManageAccounting: true, canManageDebts: true, canManageOrders: true },
   },
   {
     id: 'branches',
@@ -178,11 +196,10 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
   const [loginErr, setLoginErr] = useState('');
   const ownerDocSyncedRef = useRef<string | null>(null);
 
-  const [tab, setTab] = useState<'admins' | 'branches' | 'pricing' | 'settings' | 'setup'>('admins');
+  const [tab, setTab] = useState<'admins' | 'branches' | 'pricing' | 'quota' | 'notifications' | 'settings' | 'setup'>('admins');
   const [sDraft, setSDraft] = useState<SystemSettingsRecord>(settings);
   const [settingsDirty, setSettingsDirty] = useState(false);
   const [toggleBusy, setToggleBusy] = useState<string | null>(null);
-  const [cacheBusy, setCacheBusy] = useState(false);
 
   useEffect(() => {
     if (!settingsDirty) setSDraft(settings);
@@ -271,57 +288,85 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
     })();
   }, [user, role]);
 
+  const pricingBranchIdRef = useRef(pricingBranchId);
+  pricingBranchIdRef.current = pricingBranchId;
+  const buBranchIdRef = useRef(buBranchId);
+  buBranchIdRef.current = buBranchId;
+
   const loadVaultData = useCallback(async () => {
     if (!user || role !== 'root_owner') return;
     try {
-      const [aSnap, bSnap, buSnap, invSnap, bpSnap, oSnap] = await Promise.all([
-        getDocs(query(collection(db, 'administrators'), limit(50))),
-        getDocs(query(collection(db, 'branches'), limit(100))),
-        getDocs(query(collection(db, 'branchUsers'), limit(100))),
-        getDocs(query(collection(db, 'pendingInvites'), limit(150))),
-        getDocs(query(collection(db, 'branchPricing'), limit(500))),
-        getDocs(query(collection(db, 'orders'), limit(120))),
-      ]);
-      setAdmins(aSnap.docs.map((d) => d.data() as AdministratorRecord));
-      const bList = bSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BranchRecord, 'id'>) }));
-      setBranches(bList);
-      if (bList.length > 0 && !pricingBranchId) setPricingBranchId(bList[0].slug);
-      if (bList.length > 0 && !buBranchId) setBuBranchId(bList[0].slug);
-      setBranchUsers(buSnap.docs.map((d) => d.data() as BranchUserRecord));
-      setPendingInvites(
-        invSnap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as Omit<PendingInviteRecord, 'id'>) }))
-          .filter((inv) => inv.isActive)
-      );
-      const map: Record<string, BranchPricingRecord> = {};
-      for (const d of bpSnap.docs) {
-        map[d.id] = { id: d.id, ...(d.data() as Omit<BranchPricingRecord, 'id'>) };
-      }
-      setBranchPricing(map);
-      // Server-side counts (1 read per 1,000 docs instead of downloading 500 docs)
-      const vc: Record<string, number> = {};
-      await Promise.all(
-        bList.map(async (b) => {
-          try {
-            const cnt = await getCountFromServer(
-              query(collection(db, 'branchVisits'), where('branchId', '==', b.slug))
-            );
-            vc[b.slug] = cnt.data().count;
-          } catch {
-            vc[b.slug] = 0;
-          }
-        })
-      );
-      setBranchVisits(vc);
-      setAllOrders(oSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<OrderRecord, 'id'>) })));
+      await singleFlight('root_owner_vault_load', async () => {
+        const [aSnap, bSnap, buSnap, invSnap, bpSnap, oSnap] = await Promise.all([
+          getDocs(query(collection(db, 'administrators'), limit(50))),
+          getDocs(query(collection(db, 'branches'), limit(100))),
+          getDocs(query(collection(db, 'branchUsers'), limit(100))),
+          getDocs(query(collection(db, 'pendingInvites'), limit(150))),
+          getDocs(query(collection(db, 'branchPricing'), limit(500))),
+          getDocs(query(collection(db, 'orders'), limit(120))),
+        ]);
+        trackFirestoreOp('reads', 'administrators', Math.max(1, aSnap.size));
+        trackFirestoreOp('reads', 'branches', Math.max(1, bSnap.size));
+        trackFirestoreOp('reads', 'branchUsers', Math.max(1, buSnap.size));
+        trackFirestoreOp('reads', 'pendingInvites', Math.max(1, invSnap.size));
+        trackFirestoreOp('reads', 'branchPricing', Math.max(1, bpSnap.size));
+        trackFirestoreOp('reads', 'orders', Math.max(1, oSnap.size));
+
+        setAdmins(aSnap.docs.map((d) => d.data() as AdministratorRecord));
+        const bList = bSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BranchRecord, 'id'>) }));
+        setBranches(bList);
+        if (bList.length > 0 && !pricingBranchIdRef.current) setPricingBranchId(bList[0].slug);
+        if (bList.length > 0 && !buBranchIdRef.current) setBuBranchId(bList[0].slug);
+        setBranchUsers(buSnap.docs.map((d) => d.data() as BranchUserRecord));
+        setPendingInvites(
+          invSnap.docs
+            .map((d) => ({ id: d.id, ...(d.data() as Omit<PendingInviteRecord, 'id'>) }))
+            .filter((inv) => inv.isActive)
+        );
+        const map: Record<string, BranchPricingRecord> = {};
+        for (const d of bpSnap.docs) {
+          map[d.id] = { id: d.id, ...(d.data() as Omit<BranchPricingRecord, 'id'>) };
+        }
+        setBranchPricing(map);
+        // Server-side counts (1 read per 1,000 docs instead of downloading 500 docs)
+        const vc: Record<string, number> = {};
+        await Promise.all(
+          bList.map(async (b) => {
+            try {
+              const cnt = await getCountFromServer(
+                query(collection(db, 'branchVisits'), where('branchId', '==', b.slug))
+              );
+              trackFirestoreOp('reads', 'branchVisits', 1);
+              vc[b.slug] = cnt.data().count;
+            } catch {
+              vc[b.slug] = 0;
+            }
+          })
+        );
+        setBranchVisits(vc);
+        setAllOrders(oSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<OrderRecord, 'id'>) })));
+      });
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'تعذر جلب بيانات الخزنة.');
     }
-  }, [user, role, pricingBranchId, buBranchId]);
+  }, [user, role]);
 
   useEffect(() => {
     void loadVaultData();
   }, [loadVaultData]);
+
+  useSmartAlertRunner({
+    enabled: Boolean(user && role === 'root_owner'),
+    orders: allOrders,
+    lowStockThreshold: settings.lowStockThreshold ?? 20,
+    onNavigateSection: (sec) => {
+      if (sec === 'quota' || sec === 'notifications' || sec === 'settings' || sec === 'branches' || sec === 'pricing') {
+        setTab(sec);
+      } else if (sec === 'orders' || sec === 'debts' || sec === 'inventory') {
+        onNavigate('/admin');
+      }
+    },
+  });
 
   const handleGoogleSignIn = async () => {
     setLoginErr('');
@@ -788,6 +833,7 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
       | 'showMainStorePrices'
       | 'showProducts'
       | 'adsEnabled'
+      | 'roomVisualizerEnabled'
       | 'ordersEnabled'
       | 'allowWhatsAppWhenPricesShown',
     nextVal: boolean,
@@ -851,6 +897,11 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
           heroImageUrl: cleanHero,
           heroCtaText: (sDraft.heroCtaText || '').trim().slice(0, 60),
           deliveryFee: Math.max(0, Number(sDraft.deliveryFee) || 0),
+          deliveryFeesByGovernorate: Object.fromEntries(
+            Object.entries(sDraft.deliveryFeesByGovernorate || {}).filter(
+              ([, v]) => typeof v === 'number' && Number.isFinite(v) && v >= 0
+            )
+          ),
           lowStockThreshold: Math.max(0, Math.round(Number(sDraft.lowStockThreshold) || 0)),
           invoiceFooterNote: (sDraft.invoiceFooterNote || '').trim().slice(0, 400),
           deliveryPolicy: (sDraft.deliveryPolicy || '').trim(),
@@ -859,6 +910,7 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
           showMainStorePrices: sDraft.showMainStorePrices,
           showProducts: sDraft.showProducts,
           adsEnabled: sDraft.adsEnabled !== false,
+          roomVisualizerEnabled: sDraft.roomVisualizerEnabled !== false,
           ordersEnabled: sDraft.ordersEnabled,
           maxBranches: Math.max(1, Math.min(500, Math.round(Number(sDraft.maxBranches ?? 20) || 20))),
           allowWhatsAppWhenPricesShown: sDraft.allowWhatsAppWhenPricesShown !== false,
@@ -882,10 +934,10 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
 
   const handleInitCatalog = async () => {
     try {
-      setNotice('جارٍ تهيئة الأقسام والمنتجات الأساسية والمستودع...');
+      setNotice('جارٍ تهيئة الأقسام والمنتجات الأساسية والمخزن...');
       await initializeStorefrontCatalog('root_owner');
       await refreshCatalog();
-      setNotice('تمت تهيئة الكتالوج والمستودع الرئيسي بنجاح.');
+      setNotice('تمت تهيئة الكتالوج والمخزن الرئيسي بنجاح.');
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'فشل التهيئة.');
     }
@@ -985,7 +1037,18 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
             <ShieldCheck className="h-5 w-5 text-[#D8CBB8]" />
             <span className="font-display text-xl font-bold whitespace-nowrap">خزنة المبرمج الأعلى</span>
           </div>
-          <nav className="flex items-center gap-5 text-xs">
+          <nav className="flex items-center gap-3 text-xs sm:gap-5">
+            <NotificationCenterBell
+              theme="dark"
+              onNavigateSection={(sec) => {
+                if (sec === 'quota' || sec === 'notifications' || sec === 'settings' || sec === 'branches' || sec === 'pricing') {
+                  setTab(sec);
+                } else {
+                  onNavigate('/admin');
+                }
+              }}
+              onOpenSettings={() => setTab('notifications')}
+            />
             <button
               type="button"
               onClick={() => onNavigate('/admin')}
@@ -1018,6 +1081,8 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
             { id: 'admins', label: 'المديرون والصلاحيات' },
             { id: 'branches', label: 'واجهات المبيعات وQR' },
             { id: 'pricing', label: 'التسعير الخاص' },
+            { id: 'quota', label: 'استهلاك الخطة اليومي' },
+            { id: 'notifications', label: 'الإشعارات والتذكيرات' },
             { id: 'settings', label: 'إعدادات المتجر الرئيسية' },
             { id: 'setup', label: 'تهيئة النظام' },
           ].map((t) => (
@@ -1049,7 +1114,7 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
                   إضافة مدير لوحة معرض (حساب كامل)
                 </h2>
                 <span className="border border-[#3E3B35] bg-[#141311] px-2 py-0.5 font-mono text-[10px] text-[#D8CBB8]">
-                  {countEnabledPerms(adminPerms)} / 9
+                  {countEnabledPerms(adminPerms)} / {PERM_LABELS.length}
                 </span>
               </div>
               <p className="text-xs leading-relaxed text-[#A39E93]">
@@ -1115,7 +1180,7 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
               <div className="space-y-3 border-t border-[#2E2C28] pt-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-xs font-medium text-[#D8CBB8]">الصلاحيات المتعددة الدقيقة:</p>
-                  <span className="text-[11px] text-[#8E8A82]">مفعّل: {countEnabledPerms(adminPerms)} من 9</span>
+                  <span className="text-[11px] text-[#8E8A82]">مفعّل: {countEnabledPerms(adminPerms)} من {PERM_LABELS.length}</span>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {ADMIN_PERM_PRESETS.map((preset) => (
@@ -1181,7 +1246,7 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
 
               {createdAdminCreds && (
                 <div className="space-y-2 border border-emerald-700/60 bg-emerald-950/35 p-3.5 text-xs text-emerald-100">
-                  <p className="font-semibold">تم إنشاء حساب المدير بنجاح ({createdAdminCreds.permsCount}/9 صلاحيات)</p>
+                  <p className="font-semibold">تم إنشاء حساب المدير بنجاح ({createdAdminCreds.permsCount}/{PERM_LABELS.length} صلاحيات)</p>
                   <div className="space-y-1 border border-emerald-800/50 bg-[#141311] p-2.5 font-mono text-[11px]" dir="ltr">
                     <p>Email: {createdAdminCreds.email}</p>
                     <p>Password: {createdAdminCreds.password}</p>
@@ -1250,7 +1315,7 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
                           <span className="font-medium text-white">{inv.displayName}</span>
                           <span className="mr-2 font-mono text-[#A39E93]" dir="ltr">{inv.email}</span>
                           <span className="mr-2 border border-[#3E3B35] px-1.5 py-0.5 font-mono text-[10px] text-[#D8CBB8]">
-                            {countEnabledPerms(inv.permissions)}/9
+                            {countEnabledPerms(inv.permissions)}/{PERM_LABELS.length}
                           </span>
                         </div>
                         <button
@@ -1324,7 +1389,7 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
                                 {a.isActive ? 'نشط' : 'معطّل'}
                               </span>
                               <span className="border border-[#3E3B35] px-1.5 py-0.5 font-mono text-[10px] text-[#D8CBB8]">
-                                {enabledCount}/9 صلاحيات
+                                {enabledCount}/{PERM_LABELS.length} صلاحيات
                               </span>
                             </div>
                           )}
@@ -1403,21 +1468,36 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
                       </div>
 
                       <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                        {PERM_LABELS.map((p) => (
-                          <button
-                            key={p.key}
-                            type="button"
-                            onClick={() => void toggleAdminPerm(a, p.key)}
-                            className={`flex items-center justify-between border px-2.5 py-1.5 text-right text-xs transition ${
-                              a.permissions?.[p.key]
-                                ? 'border-[#D8CBB8] bg-[#26231F] text-[#F7F6F3]'
-                                : 'border-[#2E2C28] bg-[#141311] text-[#7D7970] hover:text-[#D8D4CC]'
-                            }`}
-                          >
-                            <span>{p.label}</span>
-                            {a.permissions?.[p.key] && <Check className="h-3.5 w-3.5 shrink-0 text-[#D8CBB8]" />}
-                          </button>
-                        ))}
+                        {PERM_LABELS.map((p) => {
+                          const isSpecial =
+                            p.key === 'canUseRoomVisualizer' || p.key === 'canViewQuotaStats';
+                          const enabled = Boolean(a.permissions?.[p.key]);
+                          return (
+                            <button
+                              key={p.key}
+                              type="button"
+                              onClick={() => void toggleAdminPerm(a, p.key)}
+                              className={`flex items-center justify-between border px-2.5 py-1.5 text-right text-xs transition ${
+                                enabled
+                                  ? isSpecial
+                                    ? 'border-amber-500/80 bg-amber-950/35 text-amber-100'
+                                    : 'border-[#D8CBB8] bg-[#26231F] text-[#F7F6F3]'
+                                  : isSpecial
+                                  ? 'border-amber-900/50 bg-[#171512] text-[#B8A98E] hover:text-amber-100'
+                                  : 'border-[#2E2C28] bg-[#141311] text-[#7D7970] hover:text-[#D8D4CC]'
+                              }`}
+                            >
+                              <span className="truncate">{p.label}</span>
+                              {enabled && (
+                                <Check
+                                  className={`h-3.5 w-3.5 shrink-0 ${
+                                    isSpecial ? 'text-amber-300' : 'text-[#D8CBB8]'
+                                  }`}
+                                />
+                              )}
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
                   );
@@ -1822,6 +1902,10 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
           </div>
         )}
 
+        {tab === 'quota' && <QuotaUsagePanel theme="dark" />}
+
+        {tab === 'notifications' && <NotificationSettingsPanel theme="dark" />}
+
         {tab === 'settings' && (
           <form onSubmit={handleVaultSaveSettings} className="max-w-5xl space-y-6">
             <div className="space-y-4 border border-[#2E2C28] bg-[#1C1A17] p-6">
@@ -1837,6 +1921,7 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
                   { key: 'showProducts' as const, label: 'إظهار المنتجات', value: settings.showProducts },
                   { key: 'ordersEnabled' as const, label: 'استقبال الطلبات', value: settings.ordersEnabled },
                   { key: 'adsEnabled' as const, label: 'عرض الإعلانات', value: settings.adsEnabled !== false },
+                  { key: 'roomVisualizerEnabled' as const, label: 'ميزة «جرّب السيراميك في غرفتك 3D»', value: settings.roomVisualizerEnabled !== false },
                   { key: 'allowWhatsAppWhenPricesShown' as const, label: 'زر واتساب بجانب السلة', value: settings.allowWhatsAppWhenPricesShown !== false },
                 ].map((sw) => (
                   <button
@@ -1892,30 +1977,21 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
               <textarea rows={2} placeholder="سياسة الإرجاع" value={sDraft.returnPolicy || ''} onChange={(e) => updateSDraft((d) => ({ ...d, returnPolicy: e.target.value }))} className="border border-[#3E3B35] bg-[#141311] px-3 py-2 text-xs text-white sm:col-span-2" />
             </div>
 
+            <GovernorateDeliveryEditor
+              fees={sDraft.deliveryFeesByGovernorate}
+              defaultFee={Number(sDraft.deliveryFee || 0)}
+              currency={sDraft.currency || 'IQD'}
+              theme="dark"
+              onChange={(nextFees) => updateSDraft((d) => ({ ...d, deliveryFeesByGovernorate: nextFees }))}
+            />
+
             <div className="flex flex-wrap items-center gap-3">
               <button type="submit" className="bg-[#F7F6F3] px-8 py-3 text-sm font-medium text-[#171717] hover:bg-white">
                 حفظ جميع إعدادات المتجر الرئيسية
               </button>
-              <button
-                type="button"
-                disabled={cacheBusy}
-                onClick={async () => {
-                  setCacheBusy(true);
-                  try {
-                    const res = await rebuildAllCaches();
-                    setNotice(
-                      `تم بناء الكاش المضغوط بالكامل: ${res.productsCount} منتج (${res.publicKb} KB)، ${res.mainPricesCount} سعر (${res.mainPricesKb} KB)، و${res.branchesUpdated} واجهة مبيعات.`
-                    );
-                  } catch (err) {
-                    setNotice(err instanceof Error ? err.message : 'تعذر بناء الكاش.');
-                  } finally {
-                    setCacheBusy(false);
-                  }
-                }}
-                className="border border-emerald-700 bg-emerald-950/60 px-6 py-3 text-xs font-semibold text-emerald-100 hover:bg-emerald-900/70 disabled:opacity-50"
-              >
-                {cacheBusy ? 'جارٍ ضغط وبناء الكاش...' : 'تحديث وتسريع الكاش (تقليل القراءات)'}
-              </button>
+              <span className="border border-emerald-800/60 bg-emerald-950/35 px-4 py-2.5 text-[11px] font-medium text-emerald-200">
+                تسريع الكاش يعمل تلقائياً في الخلفية بدون أي إعداد يدوي
+              </span>
             </div>
           </form>
         )}
@@ -1925,7 +2001,7 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
             <div className="space-y-5 border border-[#2E2C28] bg-[#1C1A17] p-6">
               <h2 className="text-lg font-semibold">تهيئة بيانات المعرض الأساسية</h2>
               <p className="text-xs leading-relaxed text-[#A39E93]">
-                يقوم هذا الزر بإنشاء الإعدادات الافتراضية (مع رقم واتساب 07737734961)، والمستودع الرئيسي، و4 أقسام رئيسية، و5 منتجات بورسلان عالية الجودة مع صورها والأرصدة الافتتاحية في Firestore.
+                يقوم هذا الزر بإنشاء الإعدادات الافتراضية (مع رقم واتساب 07737734961)، والمخزن الرئيسي، و4 أقسام رئيسية، و5 منتجات بورسلان عالية الجودة مع صورها والأرصدة الافتتاحية في Firestore.
               </p>
               <button
                 type="button"
@@ -1933,7 +2009,7 @@ export function RootOwnerVault({ onNavigate }: { onNavigate: (path: string) => v
                 className="flex w-full items-center justify-center gap-2 bg-[#F7F6F3] px-6 py-3 text-sm font-medium text-[#171717] hover:bg-white"
               >
                 <RefreshCw className="h-4 w-4" />
-                تهيئة الكتالوج والمستودع الرئيسي الآن
+                تهيئة الكتالوج والمخزن الرئيسي الآن
               </button>
               <p className="border-t border-[#2E2C28] pt-4 text-[11px] text-[#8E8A82]">
                 معرّف المبرمج النشط: <span className="font-mono text-[#D8D4CC]" dir="ltr">{auth.currentUser?.uid}</span>

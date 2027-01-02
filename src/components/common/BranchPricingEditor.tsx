@@ -5,6 +5,7 @@ import { auth, db, writeAuditLog } from '../../firebase';
 import type {
   BranchPricingRecord,
   BranchRecord,
+  ProductPricingRecord,
   ProductRecord,
 } from '../../types/commerce';
 import { formatCurrencyAmount } from '../../utils/ceramic';
@@ -14,6 +15,7 @@ import { SafeImage } from './SafeImage';
 interface BranchPricingEditorProps {
   branch: BranchRecord;
   products: ProductRecord[];
+  mainPricingMap?: Record<string, ProductPricingRecord>;
   branchPricingMap: Record<string, BranchPricingRecord>;
   currency?: string;
   actorRole: 'root_owner' | 'main_admin' | 'branch_user';
@@ -33,6 +35,7 @@ interface DraftRow {
 export function BranchPricingEditor({
   branch,
   products,
+  mainPricingMap,
   branchPricingMap,
   currency = 'IQD',
   actorRole,
@@ -136,6 +139,30 @@ export function BranchPricingEditor({
     const meterVal = Math.max(0, Number(row.meter) || 0);
     const cartonVal = Math.max(0, Number(row.carton) || Math.round(meterVal * sqm));
     const pieceVal = Math.max(0, Number(row.piece) || Math.round(cartonVal / pieces));
+
+    // Enforce published main store price as minimum allowed price for branches
+    const mainPrice = mainPricingMap?.[p.id];
+    if (mainPrice) {
+      if (mainPrice.pricePerMeter > 0 && meterVal > 0 && meterVal < mainPrice.pricePerMeter) {
+        const msg = `لا يمكن تسعير "${p.name}" بأقل من سعر المتر المنشور في المتجر الرئيسي (${formatCurrencyAmount(mainPrice.pricePerMeter, currency)}).`;
+        if (!silent) onNotify(msg);
+        else throw new Error(msg);
+        return;
+      }
+      if (mainPrice.pricePerCarton > 0 && cartonVal > 0 && cartonVal < mainPrice.pricePerCarton) {
+        const msg = `لا يمكن تسعير "${p.name}" بأقل من سعر الكارتون المنشور في المتجر الرئيسي (${formatCurrencyAmount(mainPrice.pricePerCarton, currency)}).`;
+        if (!silent) onNotify(msg);
+        else throw new Error(msg);
+        return;
+      }
+      if (mainPrice.pricePerPiece > 0 && pieceVal > 0 && pieceVal < mainPrice.pricePerPiece) {
+        const msg = `لا يمكن تسعير "${p.name}" بأقل من سعر القطعة المنشور في المتجر الرئيسي (${formatCurrencyAmount(mainPrice.pricePerPiece, currency)}).`;
+        if (!silent) onNotify(msg);
+        else throw new Error(msg);
+        return;
+      }
+    }
+
     const docId = `${branch.slug}__${p.id}`;
 
     if (!silent) setSavingId(p.id);
@@ -299,7 +326,14 @@ export function BranchPricingEditor({
           <tbody className={`divide-y ${borderClass}`}>
             {visibleProducts.map((p) => {
               const existing = branchPricingMap[`${branch.slug}__${p.id}`];
+              const mainPrice = mainPricingMap?.[p.id];
               const row = getRow(p);
+              const meterNum = Number(row.meter) || 0;
+              const cartonNum = Number(row.carton) || 0;
+              const pieceNum = Number(row.piece) || 0;
+              const belowMainMeter = Boolean(mainPrice && mainPrice.pricePerMeter > 0 && meterNum > 0 && meterNum < mainPrice.pricePerMeter);
+              const belowMainCarton = Boolean(mainPrice && mainPrice.pricePerCarton > 0 && cartonNum > 0 && cartonNum < mainPrice.pricePerCarton);
+              const belowMainPiece = Boolean(mainPrice && mainPrice.pricePerPiece > 0 && pieceNum > 0 && pieceNum < mainPrice.pricePerPiece);
               return (
                 <tr key={p.id}>
                   <td className="p-3">
@@ -314,6 +348,14 @@ export function BranchPricingEditor({
                         <p className={`font-mono text-[10px] ${subTextClass}`} dir="ltr">
                           {p.sku} · {p.dimensions} · {p.sqmPerCarton} m²/carton
                         </p>
+                        {mainPrice && (mainPrice.pricePerMeter > 0 || mainPrice.pricePerCarton > 0) && (
+                          <p className="mt-0.5 text-[10px] text-amber-700">
+                            الحد الأدنى (الرئيسي):{' '}
+                            {mainPrice.pricePerMeter > 0 ? `${formatCurrencyAmount(mainPrice.pricePerMeter, currency)}/م²` : ''}
+                            {mainPrice.pricePerMeter > 0 && mainPrice.pricePerCarton > 0 ? ' · ' : ''}
+                            {mainPrice.pricePerCarton > 0 ? `${formatCurrencyAmount(mainPrice.pricePerCarton, currency)}/كارتون` : ''}
+                          </p>
+                        )}
                       </div>
                     </div>
                   </td>
@@ -334,7 +376,7 @@ export function BranchPricingEditor({
                           nextCarton !== '' ? String(Math.round(Number(nextCarton) / pieces)) : '';
                         updateRow(p, { meter: val, carton: nextCarton, piece: nextPiece });
                       }}
-                      className={`w-28 px-2 py-1.5 font-mono tabular-nums disabled:opacity-60 ${inputClass}`}
+                      className={`w-28 px-2 py-1.5 font-mono tabular-nums disabled:opacity-60 ${inputClass} ${belowMainMeter ? '!border-rose-500 !text-rose-700' : ''}`}
                     />
                   </td>
                   <td className="p-3">
@@ -351,7 +393,7 @@ export function BranchPricingEditor({
                         const nextPiece = val !== '' && Number.isFinite(num) ? String(Math.round(num / pieces)) : '';
                         updateRow(p, { carton: val, piece: nextPiece });
                       }}
-                      className={`w-28 px-2 py-1.5 font-mono tabular-nums disabled:opacity-60 ${inputClass}`}
+                      className={`w-28 px-2 py-1.5 font-mono tabular-nums disabled:opacity-60 ${inputClass} ${belowMainCarton ? '!border-rose-500 !text-rose-700' : ''}`}
                     />
                   </td>
                   <td className="p-3">
@@ -362,7 +404,7 @@ export function BranchPricingEditor({
                       placeholder="سعر القطعة"
                       value={row.piece}
                       onChange={(e) => updateRow(p, { piece: e.target.value })}
-                      className={`w-24 px-2 py-1.5 font-mono tabular-nums disabled:opacity-60 ${inputClass}`}
+                      className={`w-24 px-2 py-1.5 font-mono tabular-nums disabled:opacity-60 ${inputClass} ${belowMainPiece ? '!border-rose-500 !text-rose-700' : ''}`}
                     />
                   </td>
                   <td className="p-3">

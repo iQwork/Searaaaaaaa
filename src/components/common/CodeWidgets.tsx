@@ -148,41 +148,68 @@ export function ProductBarcodeLabel({
   };
 
   return (
-    <div ref={cardRef} className="inline-flex flex-col items-center rounded-xl border border-[#E2DFD9] bg-white px-5 py-4 shadow-sm">
-      <p className="text-sm font-semibold text-[#171717]">{productName}</p>
-      <p className="mt-0.5 text-[11px] text-[#6B6760]">
-        {dimensions} · {sku}
-      </p>
+    <div
+      ref={cardRef}
+      className="relative w-full max-w-2xl overflow-hidden rounded-2xl border border-[#2E2C28] bg-gradient-to-br from-[#171614] via-[#1F1D19] to-[#141311] p-6 text-[#FAF9F6] shadow-[0_24px_48px_-16px_rgba(20,19,17,0.45)]"
+    >
+      {/* Subtle architectural corner accents */}
+      <span className="no-print pointer-events-none absolute right-3 top-3 h-5 w-5 border-r-2 border-t-2 border-[#C8A97E]/70" />
+      <span className="no-print pointer-events-none absolute left-3 top-3 h-5 w-5 border-l-2 border-t-2 border-[#C8A97E]/70" />
+      <span className="no-print pointer-events-none absolute bottom-3 right-3 h-5 w-5 border-b-2 border-r-2 border-[#C8A97E]/70" />
+      <span className="no-print pointer-events-none absolute bottom-3 left-3 h-5 w-5 border-b-2 border-l-2 border-[#C8A97E]/70" />
 
-      <div className="mt-3 flex flex-wrap items-center justify-center gap-4">
-        <div className="flex flex-col items-center">
-          <svg ref={svgRef} className="max-w-full" />
-          <span className="mt-1 text-[10px] text-[#6B6760]">باركود خطي للمخزن ونقطة البيع</span>
+      <div className="relative flex flex-col items-center text-center sm:flex-row sm:items-start sm:justify-between sm:text-right">
+        <div>
+          <span className="no-print inline-flex items-center gap-1.5 text-[10px] font-semibold tracking-wider text-[#C8A97E]">
+            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#C8A97E]" />
+            بطاقة التعرّف الذكية للمنتج
+          </span>
+          <p className="mt-1 font-display text-xl font-bold text-white">{productName}</p>
+          <p className="mt-0.5 font-mono text-[11px] text-[#C4BFB5]" dir="ltr">
+            {dimensions} · SKU: {sku}
+          </p>
+        </div>
+        <span className="mt-2 rounded-lg border border-[#3E3B35] bg-white/5 px-3 py-1 font-mono text-[11px] font-semibold tracking-wider text-[#E8DFD1] sm:mt-0" dir="ltr">
+          {code}
+        </span>
+      </div>
+
+      <div className="relative mt-5 grid grid-cols-1 gap-4 sm:grid-cols-12">
+        {/* Barcode Card with animated scan line */}
+        <div
+          className={`relative flex flex-col items-center justify-center overflow-hidden rounded-xl border border-white/15 bg-white px-5 py-4 text-[#171717] shadow-inner ${
+            externalProductUrl ? 'sm:col-span-7' : 'sm:col-span-12'
+          }`}
+        >
+          <div className="no-print animate-barcode-scan pointer-events-none absolute inset-x-3 h-[2px] rounded-full bg-gradient-to-r from-transparent via-[#465FFF] to-transparent shadow-[0_0_12px_rgba(70,95,255,0.85)]" />
+          <svg ref={svgRef} className="relative z-10 max-w-full" />
+          <span className="mt-1.5 text-[10px] font-medium text-[#52525B]">باركود خطي للمخزن ونقطة البيع</span>
         </div>
 
+        {/* QR Code Card with corner reticle */}
         {externalProductUrl && (
-          <div className="flex flex-col items-center border-r border-[#E2DFD9] pr-4">
-            <div ref={qrWrapperRef} className="rounded bg-white p-1">
+          <div className="relative flex flex-col items-center justify-center overflow-hidden rounded-xl border border-[#C8A97E]/30 bg-white px-4 py-4 text-[#171717] shadow-inner sm:col-span-5">
+            <div ref={qrWrapperRef} className="relative rounded-lg border border-[#E4E7EC] bg-white p-1.5 transition-transform duration-300 hover:scale-105">
               <QRCodeSVG value={externalProductUrl} size={108} level="M" includeMargin={false} />
             </div>
-            <span className="mt-1 text-[10px] text-[#6B6760]">امسح لفتح المنتج وطلبه مباشرة</span>
+            <span className="mt-2 text-[10px] font-semibold text-[#18181B]">امسح QR لفتح المنتج وطلبه</span>
           </div>
         )}
       </div>
 
       {externalProductUrl && (
-        <p className="no-print mt-2 max-w-[340px] truncate font-mono text-[10px] text-[#6B6760]" dir="ltr">
+        <p className="no-print mt-3 truncate rounded-lg border border-[#2E2C28] bg-black/30 px-3 py-1.5 text-center font-mono text-[10px] text-[#C4BFB5]" dir="ltr">
           {externalProductUrl}
         </p>
       )}
 
       {showPrint && (
-        <div className="no-print mt-3 flex flex-wrap items-center justify-center gap-2">
+        <div className="no-print mt-4 flex flex-wrap items-center justify-center gap-2">
           <button
             type="button"
             disabled={pdfBusy}
             onClick={() => void handleExportPdf()}
-            className="flex items-center gap-1.5 rounded-lg bg-[#1E1D1B] px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-[#35332E] disabled:opacity-50"
+            className="flex items-center gap-1.5 rounded-lg bg-[#C8A97E] px-4 py-2 text-xs font-semibold text-[#141311] transition hover:bg-[#D8BD96] disabled:opacity-50"
           >
             <FileDown className="h-3.5 w-3.5" />
             {pdfBusy ? 'جارٍ التصدير...' : 'تصدير PDF'}
@@ -190,7 +217,7 @@ export function ProductBarcodeLabel({
           <button
             type="button"
             onClick={() => window.print()}
-            className="flex items-center gap-1.5 rounded-lg border border-[#D4D0C8] px-3 py-1.5 text-xs font-medium text-[#171717] transition hover:bg-[#F7F6F3]"
+            className="flex items-center gap-1.5 rounded-lg border border-[#3E3B35] bg-white/5 px-3.5 py-2 text-xs font-medium text-[#FAF9F6] transition hover:bg-white/10"
           >
             <Printer className="h-3.5 w-3.5" />
             طباعة
@@ -200,7 +227,7 @@ export function ProductBarcodeLabel({
               <button
                 type="button"
                 onClick={handleDownloadQr}
-                className="flex items-center gap-1.5 rounded-lg border border-[#D4D0C8] px-3 py-1.5 text-xs font-medium text-[#171717] transition hover:bg-[#F7F6F3]"
+                className="flex items-center gap-1.5 rounded-lg border border-[#3E3B35] bg-white/5 px-3.5 py-2 text-xs font-medium text-[#FAF9F6] transition hover:bg-white/10"
               >
                 <Download className="h-3.5 w-3.5" />
                 QR SVG
@@ -209,7 +236,7 @@ export function ProductBarcodeLabel({
                 href={externalProductUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="flex items-center gap-1.5 rounded-lg border border-[#D4D0C8] px-3 py-1.5 text-xs font-medium text-[#171717] transition hover:bg-[#F7F6F3]"
+                className="flex items-center gap-1.5 rounded-lg border border-[#3E3B35] bg-white/5 px-3.5 py-2 text-xs font-medium text-[#FAF9F6] transition hover:bg-white/10"
               >
                 <ExternalLink className="h-3.5 w-3.5" />
                 تجربة الرابط

@@ -12,6 +12,7 @@ import {
   type Firestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
+import { trackFirestoreOp } from './services/firestoreQuotaTracker';
 
 const app = initializeApp(firebaseConfig);
 function createCachedFirestore(): Firestore {
@@ -92,6 +93,7 @@ export function handleFirestoreError(
 async function testConnection() {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
+    trackFirestoreOp('reads', 'test', 1);
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.error('Please check your Firebase configuration.');
@@ -126,6 +128,7 @@ export async function writeAuditLog(params: {
       newValue: (params.newValue || '').slice(0, 1000),
       createdAt: serverTimestamp(),
     });
+    trackFirestoreOp('writes', 'auditLogs', 1);
   } catch (error) {
     console.warn('Audit log write skipped:', error);
   }

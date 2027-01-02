@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   deleteDoc,
   doc,
@@ -106,6 +106,8 @@ export function AdminCatalogTab({
   const [pOpeningStock, setPOpeningStock] = useState(0);
   const [pOpeningWhId, setPOpeningWhId] = useState(warehouses[0]?.id || 'main_warehouse');
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [testSqmDraft, setTestSqmDraft] = useState('1.20');
+  const dimsInputRef = useRef<HTMLInputElement>(null);
 
   const inventoryByProduct = useMemo(() => {
     const map: Record<string, { cartons: number; sqm: number }> = {};
@@ -635,7 +637,7 @@ export function AdminCatalogTab({
               </select>
               <input required placeholder="الشركة المصنعة" value={pBrand} onChange={(e) => setPBrand(e.target.value)} className="rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none" />
               <input required placeholder="بلد المنشأ" value={pOrigin} onChange={(e) => setPOrigin(e.target.value)} className="rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none" />
-              <input required placeholder="القياس (مثال: 30×50 سم)" value={pDims} onChange={(e) => setPDims(e.target.value)} className="rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none" />
+              <input ref={dimsInputRef} required placeholder="القياس (مثال: 30×50 سم)" value={pDims} onChange={(e) => setPDims(e.target.value)} className="rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none" />
             </div>
 
             <div className="grid grid-cols-1 gap-3 md:grid-cols-5">
@@ -689,6 +691,16 @@ export function AdminCatalogTab({
                     </button>
                   );
                 })}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPDims('');
+                    dimsInputRef.current?.focus();
+                  }}
+                  className="rounded-md border border-dashed border-[#18181B] bg-white px-3 py-1 text-[11px] font-semibold text-[#18181B] transition hover:bg-[#18181B] hover:text-white"
+                >
+                  + اكتب مقاس
+                </button>
               </div>
             </div>
 
@@ -713,16 +725,16 @@ export function AdminCatalogTab({
                 <label className="mb-1 block text-[11px] text-[#71717A]">م²/كارتون</label>
                 <input
                   type="number"
-                  step="0.01"
+                  step="any"
                   min="0.01"
-                  placeholder="مثال: 1.80"
+                  placeholder="مثال: 1.20"
                   value={numInputValue(pSqm)}
                   onChange={(e) => {
                     const val = parseNumInput(e.target.value);
                     setPSqm(val);
                     if (val > 0 && pMeterPrice > 0) {
-                      const nextCarton = Math.round(pMeterPrice * val);
-                      setPCartonPrice(nextCarton);
+                      const nextCarton = Number((pMeterPrice * val).toFixed(2));
+                      setPCartonPrice(Math.round(nextCarton));
                       if (pPieces > 0) setPPiecePrice(Math.round(nextCarton / pPieces));
                     }
                   }}
@@ -799,22 +811,62 @@ export function AdminCatalogTab({
                   </span>
                 )}
               </div>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 <div>
-                  <label className="mb-1 block text-[11px] text-[#71717A]">شراء الكارتون (IQD)</label>
+                  <label className="mb-1 block text-[11px] font-medium text-[#3F3F46]">سعر شراء الكارتون (IQD)</label>
                   <input
                     type="number"
+                    step="any"
                     min="0"
-                    placeholder="سعر الشراء"
+                    placeholder="مثال: 30000"
                     value={numInputValue(pCostCarton)}
                     onChange={(e) => setPCostCarton(parseNumInput(e.target.value))}
                     className="w-full rounded-lg border border-[#E4E4E7] bg-white px-2.5 py-2 font-mono text-sm focus:border-[#18181B] focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11px] text-[#71717A]">نقل وشحن/كارتون</label>
+                  <label className="mb-1 block text-[11px] font-medium text-[#3F3F46]">سعر شراء المتر م² (عشري)</label>
                   <input
                     type="number"
+                    step="any"
+                    min="0"
+                    placeholder="مثال: 16666.67"
+                    value={
+                      pSqm > 0 && pCostCarton > 0
+                        ? String(Number((pCostCarton / pSqm).toFixed(2)))
+                        : ''
+                    }
+                    onChange={(e) => {
+                      const val = parseNumInput(e.target.value);
+                      if (pSqm > 0) setPCostCarton(Number((val * pSqm).toFixed(2)));
+                    }}
+                    className="w-full rounded-lg border border-[#E4E4E7] bg-white px-2.5 py-2 font-mono text-sm focus:border-[#18181B] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-[#3F3F46]">سعر شراء القطعة الواحدة</label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    placeholder="يحسب تلقائياً"
+                    value={
+                      pPieces > 0 && pCostCarton > 0
+                        ? String(Number((pCostCarton / pPieces).toFixed(2)))
+                        : ''
+                    }
+                    onChange={(e) => {
+                      const val = parseNumInput(e.target.value);
+                      if (pPieces > 0) setPCostCarton(Number((val * pPieces).toFixed(2)));
+                    }}
+                    className="w-full rounded-lg border border-[#E4E4E7] bg-white px-2.5 py-2 font-mono text-sm focus:border-[#18181B] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-[#3F3F46]">نقل وشحن / كارتون</label>
+                  <input
+                    type="number"
+                    step="any"
                     min="0"
                     placeholder="تكلفة النقل"
                     value={numInputValue(pShipCarton)}
@@ -822,6 +874,9 @@ export function AdminCatalogTab({
                     className="w-full rounded-lg border border-[#E4E4E7] bg-white px-2.5 py-2 font-mono text-sm focus:border-[#18181B] focus:outline-none"
                   />
                 </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div className="rounded-lg border border-[#E4E4E7] bg-white px-3 py-2 text-[11px]">
                   <span className="block text-[#71717A]">التكلفة الصافية / كارتون</span>
                   <span className="font-mono text-xs font-bold tabular-nums text-[#09090B]">{formatIQD(internalCost.landedCostPerCarton)}</span>
@@ -835,6 +890,40 @@ export function AdminCatalogTab({
                   <span className="font-mono text-xs font-bold tabular-nums text-[#09090B]">{formatIQD(internalCost.landedCostPerPiece)}</span>
                 </div>
               </div>
+
+              {/* Live decimal area converter inside the secret calculator */}
+              {(() => {
+                const reqSqm = parseFloat(testSqmDraft.replace(/[,،]/g, '.')) || 0;
+                const sqmPerPiece = pSqm > 0 && pPieces > 0 ? pSqm / pPieces : 0;
+                const exactPieces = sqmPerPiece > 0 && reqSqm > 0 ? Math.ceil((reqSqm - 1e-9) / sqmPerPiece) : 0;
+                const fullCartons = pPieces > 0 ? Math.floor(exactPieces / pPieces) : 0;
+                const loosePieces = pPieces > 0 ? exactPieces % pPieces : 0;
+                const actualSqm = Number((exactPieces * sqmPerPiece).toFixed(2));
+                const estCost = Number((exactPieces * (pPieces > 0 ? internalCost.landedCostPerPiece : 0)).toFixed(0));
+                return (
+                  <div className="flex flex-wrap items-center gap-3 rounded-lg border border-[#D4D4D8] bg-white px-3.5 py-2.5 text-xs">
+                    <span className="font-semibold text-[#18181B]">فحص مساحة (أرقام صحيحة أو عشرية):</span>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      dir="ltr"
+                      value={testSqmDraft}
+                      onChange={(e) =>
+                        setTestSqmDraft(e.target.value.replace(/[,،]/g, '.').replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1'))
+                      }
+                      placeholder="مثال: 1.20"
+                      className="h-8 w-24 rounded-md border border-[#E4E4E7] px-2 text-center font-mono text-xs focus:border-[#18181B] focus:outline-none"
+                    />
+                    <span className="text-[#52525B]">م² =</span>
+                    <span className="rounded-md bg-[#18181B] px-2.5 py-1 font-mono text-[11px] font-semibold text-white">
+                      {fullCartons} كارتون و {loosePieces} قطعة
+                    </span>
+                    <span className="font-mono text-[11px] text-[#71717A]">
+                      (الإجمالي: {exactPieces} قطعة · {actualSqm} م²{estCost > 0 ? ` · التكلفة: ${formatIQD(estCost)}` : ''})
+                    </span>
+                  </div>
+                );
+              })()}
             </div>
 
             <div className="flex flex-wrap items-center gap-6 rounded-lg border border-[#E4E4E7] bg-[#FAFAFA] px-4 py-3 text-xs">
@@ -911,7 +1000,7 @@ export function AdminCatalogTab({
             {!editingId && (
               <div className="grid grid-cols-1 gap-3 rounded-lg border border-[#E4E4E7] bg-[#FAFAFA] p-4 sm:grid-cols-3">
                 <div className="sm:col-span-1">
-                  <label className="mb-1 block text-xs font-semibold text-[#09090B]">رصيد المخزون الافتتاحي (كارتون)</label>
+                  <label className="mb-1 block text-xs font-semibold text-[#09090B]">شكد متوفر حالياً (كارتون)</label>
                   <input
                     type="number"
                     min={0}
@@ -922,14 +1011,14 @@ export function AdminCatalogTab({
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  <label className="mb-1 block text-xs font-semibold text-[#09090B]">المستودع</label>
+                  <label className="mb-1 block text-xs font-semibold text-[#09090B]">المخزن (يدعم أكثر من مخزن)</label>
                   <select
                     value={pOpeningWhId || warehouses[0]?.id || 'main_warehouse'}
                     onChange={(e) => setPOpeningWhId(e.target.value)}
                     className="w-full rounded-lg border border-[#E4E4E7] bg-white px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none"
                   >
                     {warehouses.length === 0 ? (
-                      <option value="main_warehouse">المستودع الرئيسي</option>
+                      <option value="main_warehouse">المخزن الرئيسي</option>
                     ) : (
                       warehouses.map((w) => (
                         <option key={w.id} value={w.id}>{w.name}</option>
@@ -1063,7 +1152,7 @@ export function AdminCatalogTab({
                               className="rounded-lg border border-[#E4E4E7] bg-white px-2.5 py-1.5"
                             >
                               {warehouses.length === 0 ? (
-                                <option value="main_warehouse">المستودع الرئيسي</option>
+                                <option value="main_warehouse">المخزن الرئيسي</option>
                               ) : (
                                 warehouses.map((w) => (
                                   <option key={w.id} value={w.id}>{w.name}</option>

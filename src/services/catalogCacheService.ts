@@ -11,6 +11,14 @@ import {
   where,
 } from 'firebase/firestore';
 import { db } from '../firebase';
+import {
+  clearEngineMemoryCache,
+  idbDelete,
+  idbGet,
+  idbSet,
+  singleFlight,
+} from './browserComputeEngine';
+import { trackFirestoreOp, trackSavedReads } from './firestoreQuotaTracker';
 import type {
   AdvertisementRecord,
   BranchPricingRecord,
@@ -64,8 +72,12 @@ export function clearLocalCatalogCache(branchSlug?: string): void {
   try {
     localStorage.removeItem(LOCAL_PUBLIC_KEY);
     localStorage.removeItem(LOCAL_MAIN_PRICE_KEY);
+    clearEngineMemoryCache('catalog_');
+    void idbDelete(LOCAL_PUBLIC_KEY);
+    void idbDelete(LOCAL_MAIN_PRICE_KEY);
     if (branchSlug) {
       localStorage.removeItem(`${LOCAL_BRANCH_PRICE_PREFIX}${branchSlug}`);
+      void idbDelete(`${LOCAL_BRANCH_PRICE_PREFIX}${branchSlug}`);
     }
   } catch {
     // ignore storage errors
@@ -113,6 +125,9 @@ function expandPricingMap(tuples: Record<string, CompactPriceTuple>): Record<str
   return map;
 }
 
+const VERSIONED_TTL_MS = 24 * 60 * 60 * 1000; // 24h when version matches
+const UNVERSIONED_TTL_MS = 30 * 60 * 1000; // 30m when no explicit version exists
+
 /* -------------------------------------------------------------------------- */
 /*  Instant 0-read Local Readers                                              */
 /* -------------------------------------------------------------------------- */
@@ -120,19 +135,22 @@ export function readLocalPublicCatalog(expectedVersion?: number): CachedPublicCa
   const cached = safeReadJson<CachedPublicCatalog>(LOCAL_PUBLIC_KEY);
   if (!cached || !Array.isArray(cached.products)) return null;
   if (typeof expectedVersion === 'number' && expectedVersion > 0) {
-    return cached.version === expectedVersion ? cached : null;
+    return cached.version === expectedVersion && Date.now() - cached.savedAt < VERSIONED_TTL_MS
+      ? cached
+      : null;
   }
-  // Without an explicit version, treat local cache younger than 10 minutes as fresh
-  return Date.now() - cached.savedAt < 10 * 60 * 1000 ? cached : null;
+  return Date.now() - cached.savedAt < UNVERSIONED_TTL_MS ? cached : null;
 }
 
 export function readLocalMainPricing(expectedVersion?: number): CachedPricingSnapshot | null {
   const cached = safeReadJson<CachedPricingSnapshot>(LOCAL_MAIN_PRICE_KEY);
   if (!cached || typeof cached.pricingMap !== 'object') return null;
   if (typeof expectedVersion === 'number' && expectedVersion > 0) {
-    return cached.version === expectedVersion ? cached : null;
+    return cached.version === expectedVersion && Date.now() - cached.savedAt < VERSIONED_TTL_MS
+      ? cached
+      : null;
   }
-  return Date.now() - cached.savedAt < 10 * 60 * 1000 ? cached : null;
+  return Date.now() - cached.savedAt < UNVERSIONED_TTL_MS ? cached : null;
 }
 
 export function readLocalBranchPricing(
@@ -142,9 +160,11 @@ export function readLocalBranchPricing(
   const cached = safeReadJson<CachedPricingSnapshot>(`${LOCAL_BRANCH_PRICE_PREFIX}${branchSlug}`);
   if (!cached || typeof cached.pricingMap !== 'object') return null;
   if (typeof expectedVersion === 'number' && expectedVersion > 0) {
-    return cached.version === expectedVersion ? cached : null;
+    return cached.version === expectedVersion && Date.now() - cached.savedAt < VERSIONED_TTL_MS
+      ? cached
+      : null;
   }
-  return Date.now() - cached.savedAt < 10 * 60 * 1000 ? cached : null;
+  return Date.now() - cached.savedAt < UNVERSIONED_TTL_MS ? cached : null;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -162,6 +182,7 @@ export async function fetchPublicCatalogSmart(
   if (!forceServer) {
     const local = readLocalPublicCatalog(expectedVersion);
     if (local) {
+      trackSavedReads(Math.max(10, local.products.length + local.categories.length + local.ads.length));
       return {
         categories: local.categories,
         products: local.products,
@@ -169,65 +190,92 @@ export async function fetchPublicCatalogSmart(
         source: 'local',
       };
     }
-  }
-
-  // Try single ultra-compact snapshot document first (1 doc on Standard / ~20 units on Enterprise vs 320+!)
-  try {
-    const snap = await getDoc(doc(db, 'catalogCache', 'public_main'));
-    if (snap.exists()) {
-      const data = snap.data() as {
-        version?: number;
-        categories?: CategoryRecord[];
-        products?: ProductRecord[];
-        ads?: AdvertisementRecord[];
+    const idbHit = await idbGet<CachedPublicCatalog>(`catalog_${LOCAL_PUBLIC_KEY}`, {
+      expectedVersion,
+      maxAgeMs: expectedVersion ? VERSIONED_TTL_MS : UNVERSIONED_TTL_MS,
+    });
+    if (idbHit && Array.isArray(idbHit.products)) {
+      trackSavedReads(Math.max(10, idbHit.products.length + idbHit.categories.length + idbHit.ads.length));
+      return {
+        categories: idbHit.categories,
+        products: idbHit.products,
+        ads: idbHit.ads,
+        source: 'local',
       };
-      const categories = (Array.isArray(data.categories) ? data.categories : []).sort(
-        (a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0)
-      );
-      const products = Array.isArray(data.products) ? data.products : [];
-      const ads = (Array.isArray(data.ads) ? data.ads : []).sort(
-        (a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0)
-      );
-      safeWriteJson(LOCAL_PUBLIC_KEY, {
-        version: Number(data.version || expectedVersion || Date.now()),
-        categories,
-        products,
-        ads,
-        savedAt: Date.now(),
-      } satisfies CachedPublicCatalog);
-      return { categories, products, ads, source: 'snapshot' };
     }
-  } catch {
-    // Fallback cleanly to live collection queries
   }
 
-  // Fallback: standard collection queries lifted to 500 products (zero data loss!)
-  const [catSnap, prodSnap, adsSnap] = await Promise.all([
-    getDocs(query(collection(db, 'categories'), where('isVisible', '==', true), limit(120))),
-    getDocs(query(collection(db, 'products'), where('isPublished', '==', true), limit(500))),
-    getDocs(query(collection(db, 'advertisements'), where('isActive', '==', true), limit(80))),
-  ]);
+  return singleFlight(`fetch_pub_${expectedVersion ?? 0}_${forceServer ? 1 : 0}`, async () => {
+    // Try single ultra-compact snapshot document first (1 doc vs 320+!)
+    try {
+      const snap = await getDoc(doc(db, 'catalogCache', 'public_main'));
+      trackFirestoreOp('reads', 'catalogCache', 1);
+      if (snap.exists()) {
+        const data = snap.data() as {
+          version?: number;
+          categories?: CategoryRecord[];
+          products?: ProductRecord[];
+          ads?: AdvertisementRecord[];
+        };
+        const categories = (Array.isArray(data.categories) ? data.categories : []).sort(
+          (a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0)
+        );
+        const products = Array.isArray(data.products) ? data.products : [];
+        const ads = (Array.isArray(data.ads) ? data.ads : []).sort(
+          (a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0)
+        );
+        const ver = Number(data.version || expectedVersion || Date.now());
+        const savedPayload: CachedPublicCatalog = {
+          version: ver,
+          categories,
+          products,
+          ads,
+          savedAt: Date.now(),
+        };
+        safeWriteJson(LOCAL_PUBLIC_KEY, savedPayload);
+        void idbSet(`catalog_${LOCAL_PUBLIC_KEY}`, savedPayload, ver);
+        const saved = Math.max(0, products.length + categories.length + ads.length - 1);
+        if (saved > 0) trackSavedReads(saved);
+        return { categories, products, ads, source: 'snapshot' as const };
+      }
+    } catch {
+      // Fallback cleanly to live collection queries
+    }
 
-  const categories = catSnap.docs
-    .map((d) => ({ id: d.id, ...(d.data() as Omit<CategoryRecord, 'id'>) }))
-    .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
-  const products = prodSnap.docs.map((d) => ({
-    id: d.id,
-    ...(d.data() as Omit<ProductRecord, 'id'>),
-  }));
-  const ads = adsSnap.docs
-    .map((d) => ({ id: d.id, ...(d.data() as Omit<AdvertisementRecord, 'id'>) }))
-    .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+    // Fallback: standard collection queries lifted to 500 products (zero data loss!)
+    const [catSnap, prodSnap, adsSnap] = await Promise.all([
+      getDocs(query(collection(db, 'categories'), where('isVisible', '==', true), limit(120))),
+      getDocs(query(collection(db, 'products'), where('isPublished', '==', true), limit(500))),
+      getDocs(query(collection(db, 'advertisements'), where('isActive', '==', true), limit(80))),
+    ]);
+    trackFirestoreOp('reads', 'categories', Math.max(1, catSnap.size));
+    trackFirestoreOp('reads', 'products', Math.max(1, prodSnap.size));
+    trackFirestoreOp('reads', 'advertisements', Math.max(1, adsSnap.size));
 
-  safeWriteJson(LOCAL_PUBLIC_KEY, {
-    version: Number(expectedVersion || 0),
-    categories: categories.map((c) => compactRecord(c as unknown as Record<string, unknown>) as unknown as CategoryRecord),
-    products: products.map((p) => compactRecord(p as unknown as Record<string, unknown>) as unknown as ProductRecord),
-    ads: ads.map((a) => compactRecord(a as unknown as Record<string, unknown>) as unknown as AdvertisementRecord),
-    savedAt: Date.now(),
-  } satisfies CachedPublicCatalog);
+    const categories = catSnap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<CategoryRecord, 'id'>) }))
+      .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+    const products = prodSnap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<ProductRecord, 'id'>),
+    }));
+    const ads = adsSnap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<AdvertisementRecord, 'id'>) }))
+      .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
 
-  return { categories, products, ads, source: 'collection' };
+    const ver = Number(expectedVersion || 0);
+    const savedPayload: CachedPublicCatalog = {
+      version: ver,
+      categories: categories.map((c) => compactRecord(c as unknown as Record<string, unknown>) as unknown as CategoryRecord),
+      products: products.map((p) => compactRecord(p as unknown as Record<string, unknown>) as unknown as ProductRecord),
+      ads: ads.map((a) => compactRecord(a as unknown as Record<string, unknown>) as unknown as AdvertisementRecord),
+      savedAt: Date.now(),
+    };
+    safeWriteJson(LOCAL_PUBLIC_KEY, savedPayload);
+    void idbSet(`catalog_${LOCAL_PUBLIC_KEY}`, savedPayload, ver);
+
+    return { categories, products, ads, source: 'collection' as const };
+  });
 }
 
 export async function fetchMainPricingSmart(
@@ -236,36 +284,59 @@ export async function fetchMainPricingSmart(
 ): Promise<Record<string, ProductPricingRecord>> {
   if (!forceServer) {
     const local = readLocalMainPricing(expectedVersion);
-    if (local) return local.pricingMap;
-  }
-
-  try {
-    const snap = await getDoc(doc(db, 'catalogCache', 'main_pricing'));
-    if (snap.exists()) {
-      const data = snap.data() as { version?: number; prices?: Record<string, CompactPriceTuple> };
-      const pricingMap = expandPricingMap(data.prices || {});
-      safeWriteJson(LOCAL_MAIN_PRICE_KEY, {
-        version: Number(data.version || expectedVersion || Date.now()),
-        pricingMap,
-        savedAt: Date.now(),
-      } satisfies CachedPricingSnapshot);
-      return pricingMap;
+    if (local) {
+      trackSavedReads(Math.max(1, Object.keys(local.pricingMap).length));
+      return local.pricingMap;
     }
-  } catch {
-    // Fallback to standard productPricing collection
+    const idbHit = await idbGet<CachedPricingSnapshot>(`catalog_${LOCAL_MAIN_PRICE_KEY}`, {
+      expectedVersion,
+      maxAgeMs: expectedVersion ? VERSIONED_TTL_MS : UNVERSIONED_TTL_MS,
+    });
+    if (idbHit?.pricingMap) {
+      trackSavedReads(Math.max(1, Object.keys(idbHit.pricingMap).length));
+      return idbHit.pricingMap;
+    }
   }
 
-  const snap = await getDocs(query(collection(db, 'productPricing'), limit(500)));
-  const pricingMap: Record<string, ProductPricingRecord> = {};
-  for (const d of snap.docs) {
-    pricingMap[d.id] = d.data() as ProductPricingRecord;
-  }
-  safeWriteJson(LOCAL_MAIN_PRICE_KEY, {
-    version: Number(expectedVersion || 0),
-    pricingMap,
-    savedAt: Date.now(),
-  } satisfies CachedPricingSnapshot);
-  return pricingMap;
+  return singleFlight(`fetch_main_price_${expectedVersion ?? 0}_${forceServer ? 1 : 0}`, async () => {
+    try {
+      const snap = await getDoc(doc(db, 'catalogCache', 'main_pricing'));
+      trackFirestoreOp('reads', 'catalogCache', 1);
+      if (snap.exists()) {
+        const data = snap.data() as { version?: number; prices?: Record<string, CompactPriceTuple> };
+        const pricingMap = expandPricingMap(data.prices || {});
+        const ver = Number(data.version || expectedVersion || Date.now());
+        const savedPayload: CachedPricingSnapshot = {
+          version: ver,
+          pricingMap,
+          savedAt: Date.now(),
+        };
+        safeWriteJson(LOCAL_MAIN_PRICE_KEY, savedPayload);
+        void idbSet(`catalog_${LOCAL_MAIN_PRICE_KEY}`, savedPayload, ver);
+        const saved = Math.max(0, Object.keys(pricingMap).length - 1);
+        if (saved > 0) trackSavedReads(saved);
+        return pricingMap;
+      }
+    } catch {
+      // Fallback to standard productPricing collection
+    }
+
+    const snap = await getDocs(query(collection(db, 'productPricing'), limit(500)));
+    trackFirestoreOp('reads', 'productPricing', Math.max(1, snap.size));
+    const pricingMap: Record<string, ProductPricingRecord> = {};
+    for (const d of snap.docs) {
+      pricingMap[d.id] = d.data() as ProductPricingRecord;
+    }
+    const ver = Number(expectedVersion || 0);
+    const savedPayload: CachedPricingSnapshot = {
+      version: ver,
+      pricingMap,
+      savedAt: Date.now(),
+    };
+    safeWriteJson(LOCAL_MAIN_PRICE_KEY, savedPayload);
+    void idbSet(`catalog_${LOCAL_MAIN_PRICE_KEY}`, savedPayload, ver);
+    return pricingMap;
+  });
 }
 
 export async function fetchBranchPricingSmart(
@@ -273,53 +344,77 @@ export async function fetchBranchPricingSmart(
   expectedVersion?: number,
   forceServer = false
 ): Promise<Record<string, ProductPricingRecord>> {
+  const key = `${LOCAL_BRANCH_PRICE_PREFIX}${branchSlug}`;
   if (!forceServer) {
     const local = readLocalBranchPricing(branchSlug, expectedVersion);
-    if (local) return local.pricingMap;
+    if (local) {
+      trackSavedReads(Math.max(1, Object.keys(local.pricingMap).length));
+      return local.pricingMap;
+    }
+    const idbHit = await idbGet<CachedPricingSnapshot>(`catalog_${key}`, {
+      expectedVersion,
+      maxAgeMs: expectedVersion ? VERSIONED_TTL_MS : UNVERSIONED_TTL_MS,
+    });
+    if (idbHit?.pricingMap) {
+      trackSavedReads(Math.max(1, Object.keys(idbHit.pricingMap).length));
+      return idbHit.pricingMap;
+    }
   }
 
-  try {
-    const snap = await getDoc(doc(db, 'branchPriceCache', branchSlug));
-    if (snap.exists()) {
-      const data = snap.data() as { version?: number; prices?: Record<string, CompactPriceTuple> };
-      const pricingMap = expandPricingMap(data.prices || {});
-      safeWriteJson(`${LOCAL_BRANCH_PRICE_PREFIX}${branchSlug}`, {
-        version: Number(data.version || expectedVersion || Date.now()),
-        pricingMap,
-        savedAt: Date.now(),
-      } satisfies CachedPricingSnapshot);
-      return pricingMap;
+  return singleFlight(`fetch_bp_${branchSlug}_${expectedVersion ?? 0}_${forceServer ? 1 : 0}`, async () => {
+    try {
+      const snap = await getDoc(doc(db, 'branchPriceCache', branchSlug));
+      trackFirestoreOp('reads', 'branchPriceCache', 1);
+      if (snap.exists()) {
+        const data = snap.data() as { version?: number; prices?: Record<string, CompactPriceTuple> };
+        const pricingMap = expandPricingMap(data.prices || {});
+        const ver = Number(data.version || expectedVersion || Date.now());
+        const savedPayload: CachedPricingSnapshot = {
+          version: ver,
+          pricingMap,
+          savedAt: Date.now(),
+        };
+        safeWriteJson(key, savedPayload);
+        void idbSet(`catalog_${key}`, savedPayload, ver);
+        const saved = Math.max(0, Object.keys(pricingMap).length - 1);
+        if (saved > 0) trackSavedReads(saved);
+        return pricingMap;
+      }
+    } catch {
+      // Fallback cleanly to branchPricing collection
     }
-  } catch {
-    // Fallback cleanly to branchPricing collection
-  }
 
-  const q = query(
-    collection(db, 'branchPricing'),
-    where('branchId', '==', branchSlug),
-    where('isVisibleInBranch', '==', true),
-    limit(500)
-  );
-  const bpSnap = await getDocs(q);
-  const pricingMap: Record<string, ProductPricingRecord> = {};
-  bpSnap.docs.forEach((d) => {
-    const row = d.data() as Omit<BranchPricingRecord, 'id'>;
-    if (row.productId && Number(row.pricePerMeter || 0) > 0) {
-      pricingMap[row.productId] = {
-        productId: row.productId,
-        pricePerMeter: Number(row.pricePerMeter || 0),
-        pricePerCarton: Number(row.pricePerCarton || 0),
-        pricePerPiece: Number(row.pricePerPiece || 0),
-        updatedBy: row.updatedBy || '',
-      };
-    }
+    const q = query(
+      collection(db, 'branchPricing'),
+      where('branchId', '==', branchSlug),
+      where('isVisibleInBranch', '==', true),
+      limit(500)
+    );
+    const bpSnap = await getDocs(q);
+    trackFirestoreOp('reads', 'branchPricing', Math.max(1, bpSnap.size));
+    const pricingMap: Record<string, ProductPricingRecord> = {};
+    bpSnap.docs.forEach((d) => {
+      const row = d.data() as Omit<BranchPricingRecord, 'id'>;
+      if (row.productId && Number(row.pricePerMeter || 0) > 0) {
+        pricingMap[row.productId] = {
+          productId: row.productId,
+          pricePerMeter: Number(row.pricePerMeter || 0),
+          pricePerCarton: Number(row.pricePerCarton || 0),
+          pricePerPiece: Number(row.pricePerPiece || 0),
+          updatedBy: row.updatedBy || '',
+        };
+      }
+    });
+    const ver = Number(expectedVersion || 0);
+    const savedPayload: CachedPricingSnapshot = {
+      version: ver,
+      pricingMap,
+      savedAt: Date.now(),
+    };
+    safeWriteJson(key, savedPayload);
+    void idbSet(`catalog_${key}`, savedPayload, ver);
+    return pricingMap;
   });
-  safeWriteJson(`${LOCAL_BRANCH_PRICE_PREFIX}${branchSlug}`, {
-    version: Number(expectedVersion || 0),
-    pricingMap,
-    savedAt: Date.now(),
-  } satisfies CachedPricingSnapshot);
-  return pricingMap;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -338,6 +433,9 @@ export async function rebuildPublicCatalogCache(): Promise<{
     getDocs(query(collection(db, 'products'), where('isPublished', '==', true), limit(500))),
     getDocs(query(collection(db, 'advertisements'), where('isActive', '==', true), limit(80))),
   ]);
+  trackFirestoreOp('reads', 'categories', Math.max(1, catSnap.size));
+  trackFirestoreOp('reads', 'products', Math.max(1, prodSnap.size));
+  trackFirestoreOp('reads', 'advertisements', Math.max(1, adsSnap.size));
 
   const categories = catSnap.docs
     .map((d) => compactRecord({ id: d.id, ...(d.data() as Record<string, unknown>) }))
@@ -362,11 +460,14 @@ export async function rebuildPublicCatalogCache(): Promise<{
     ...payload,
     updatedAt: serverTimestamp(),
   });
+  trackFirestoreOp('writes', 'catalogCache', 1);
 
   await updateDoc(doc(db, 'systemSettings', 'global'), {
     catalogVersion: version,
     updatedAt: serverTimestamp(),
-  }).catch(() => {});
+  })
+    .then(() => trackFirestoreOp('writes', 'systemSettings', 1))
+    .catch(() => {});
 
   safeWriteJson(LOCAL_PUBLIC_KEY, {
     version,
@@ -392,6 +493,7 @@ export async function rebuildMainPricingCache(): Promise<{
 }> {
   const version = Date.now();
   const snap = await getDocs(query(collection(db, 'productPricing'), limit(500)));
+  trackFirestoreOp('reads', 'productPricing', Math.max(1, snap.size));
   const prices: Record<string, CompactPriceTuple> = {};
 
   for (const d of snap.docs) {
@@ -410,11 +512,14 @@ export async function rebuildMainPricingCache(): Promise<{
     prices,
     updatedAt: serverTimestamp(),
   });
+  trackFirestoreOp('writes', 'catalogCache', 1);
 
   await updateDoc(doc(db, 'systemSettings', 'global'), {
     pricingVersion: version,
     updatedAt: serverTimestamp(),
-  }).catch(() => {});
+  })
+    .then(() => trackFirestoreOp('writes', 'systemSettings', 1))
+    .catch(() => {});
 
   safeWriteJson(LOCAL_MAIN_PRICE_KEY, {
     version,
@@ -438,6 +543,7 @@ export async function rebuildBranchPricingCache(branchSlug: string): Promise<{
     limit(500)
   );
   const snap = await getDocs(q);
+  trackFirestoreOp('reads', 'branchPricing', Math.max(1, snap.size));
   const prices: Record<string, CompactPriceTuple> = {};
 
   for (const d of snap.docs) {
@@ -457,11 +563,14 @@ export async function rebuildBranchPricingCache(branchSlug: string): Promise<{
     prices,
     updatedAt: serverTimestamp(),
   });
+  trackFirestoreOp('writes', 'branchPriceCache', 1);
 
   await updateDoc(doc(db, 'branches', branchSlug), {
     priceVersion: version,
     updatedAt: serverTimestamp(),
-  }).catch(() => {});
+  })
+    .then(() => trackFirestoreOp('writes', 'branches', 1))
+    .catch(() => {});
 
   safeWriteJson(`${LOCAL_BRANCH_PRICE_PREFIX}${branchSlug}`, {
     version,

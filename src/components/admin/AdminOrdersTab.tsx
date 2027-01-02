@@ -46,6 +46,7 @@ interface Props {
   costsMap: Record<string, ProductCostRecord>;
   warehouses: WarehouseRecord[];
   actorRole: 'root_owner' | 'main_admin';
+  initialOrderSearch?: { q: string; seq: number };
   onRefresh: () => Promise<void>;
   onNotify: (msg: string) => void;
 }
@@ -74,12 +75,32 @@ const STATUS_BADGE: Record<string, string> = {
   cancelled: 'bg-zinc-100 text-zinc-700 border-zinc-200',
 };
 
+type StatusGroupTab =
+  | 'all'
+  | 'pending'
+  | 'under_review'
+  | 'accepted'
+  | 'shipping'
+  | 'delivered'
+  | 'closed';
+
+const STATUS_GROUP_TABS: { id: StatusGroupTab; label: string; statuses?: OrderStatus[] }[] = [
+  { id: 'all', label: 'الكل' },
+  { id: 'pending', label: 'بانتظار المراجعة', statuses: ['pending'] },
+  { id: 'under_review', label: 'قيد المراجعة', statuses: ['under_review'] },
+  { id: 'accepted', label: 'المقبول والمؤكد', statuses: ['approved', 'confirmed'] },
+  { id: 'shipping', label: 'قيد التجهيز والشحن', statuses: ['preparing', 'ready', 'shipped'] },
+  { id: 'delivered', label: 'مكتمل ومسلّم', statuses: ['delivered'] },
+  { id: 'closed', label: 'المرفوض والملغي', statuses: ['rejected', 'cancelled'] },
+];
+
 export function AdminOrdersTab({
   orders,
   products,
   costsMap,
   warehouses,
   actorRole,
+  initialOrderSearch,
   onRefresh,
   onNotify,
 }: Props) {
@@ -87,6 +108,7 @@ export function AdminOrdersTab({
   const [search, setSearch] = useState('');
   const [sourceFilter, setSourceFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [statusTab, setStatusTab] = useState<StatusGroupTab>('all');
   const [selectedOrder, setSelectedOrder] = useState<OrderRecord | null>(null);
   const [historyItems, setHistoryItems] = useState<OrderStatusHistoryRecord[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -121,11 +143,52 @@ export function AdminOrdersTab({
     return Array.from(set);
   }, [orders]);
 
+  useEffect(() => {
+    if (!initialOrderSearch || !initialOrderSearch.q.trim()) return;
+    const rawQ = initialOrderSearch.q.trim();
+    const cleaned = rawQ.replace(/^.*ORD-/i, 'ORD-');
+    const q = /^ORD-/i.test(rawQ) || rawQ.toUpperCase().includes('ORD-') ? cleaned : rawQ;
+    setSearch(q);
+    setStatusTab('all');
+    setStatusFilter('all');
+    const exact = orders.find((o) => o.orderNumber.toLowerCase() === q.toLowerCase());
+    if (exact) {
+      setSelectedOrder(exact);
+      setTargetStatus(exact.status);
+      setPaidAmount(exact.finalTotal);
+      setInvoicePayMode('full');
+      setDeductNow(!exact.inventoryDeducted);
+    }
+  }, [initialOrderSearch, orders]);
+
+  const tabCounts = useMemo(() => {
+    const counts: Record<StatusGroupTab, number> = {
+      all: orders.length,
+      pending: 0,
+      under_review: 0,
+      accepted: 0,
+      shipping: 0,
+      delivered: 0,
+      closed: 0,
+    };
+    for (const o of orders) {
+      if (o.status === 'pending') counts.pending += 1;
+      else if (o.status === 'under_review') counts.under_review += 1;
+      else if (o.status === 'approved' || o.status === 'confirmed') counts.accepted += 1;
+      else if (o.status === 'preparing' || o.status === 'ready' || o.status === 'shipped') counts.shipping += 1;
+      else if (o.status === 'delivered') counts.delivered += 1;
+      else if (o.status === 'rejected' || o.status === 'cancelled') counts.closed += 1;
+    }
+    return counts;
+  }, [orders]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const activeTabDef = STATUS_GROUP_TABS.find((t) => t.id === statusTab);
     return orders.filter((o) => {
       if (sourceFilter !== 'all' && o.branchId !== sourceFilter) return false;
       if (statusFilter !== 'all' && o.status !== statusFilter) return false;
+      if (activeTabDef?.statuses && !activeTabDef.statuses.includes(o.status)) return false;
       if (!q) return true;
       return (
         o.orderNumber.toLowerCase().includes(q) ||
@@ -134,7 +197,7 @@ export function AdminOrdersTab({
         (o.altPhone || '').toLowerCase().includes(q)
       );
     });
-  }, [orders, sourceFilter, statusFilter, search]);
+  }, [orders, sourceFilter, statusFilter, statusTab, search]);
 
   useEffect(() => {
     if (!selectedOrder) {
@@ -234,6 +297,37 @@ export function AdminOrdersTab({
 
   return (
     <div className="space-y-5">
+      {/* Count-badged Order Status Tabs */}
+      <div className="flex flex-wrap gap-2 rounded-xl border border-[#E4E4E7] bg-white p-2 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+        {STATUS_GROUP_TABS.map((t) => {
+          const active = statusTab === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => {
+                setStatusTab(t.id);
+                setStatusFilter('all');
+              }}
+              className={`flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium transition ${
+                active
+                  ? 'bg-[#18181B] text-white shadow-xs'
+                  : 'text-[#3F3F46] hover:bg-[#F4F4F5] hover:text-[#09090B]'
+              }`}
+            >
+              <span>{t.label}</span>
+              <span
+                className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${
+                  active ? 'bg-white/20 text-white' : 'bg-[#F4F4F5] text-[#52525B]'
+                }`}
+              >
+                {tabCounts[t.id]}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
       {/* Studio Admin Filter Toolbar */}
       <div className="flex flex-wrap items-center gap-2.5 rounded-xl border border-[#E4E4E7] bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
         <div className="relative min-w-[220px] flex-1">
@@ -241,7 +335,7 @@ export function AdminOrdersTab({
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="بحث برقم الطلب، اسم العميل، الهاتف..."
+            placeholder="بحث برقم الطلب (مثال: ORD-2027-888543)، اسم العميل، الهاتف..."
             className="h-9 w-full rounded-lg border border-[#E4E4E7] bg-[#FAFAFA] pl-3 pr-9 text-xs text-[#09090B] placeholder-[#A1A1AA] focus:border-[#18181B] focus:bg-white focus:outline-none"
           />
         </div>
@@ -455,7 +549,7 @@ export function AdminOrdersTab({
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-[#3F3F46]">المستودع عند الخصم</label>
+              <label className="mb-1 block text-xs font-medium text-[#3F3F46]">المخزن عند الخصم</label>
               <select
                 value={selectedWhId}
                 onChange={(e) => setSelectedWhId(e.target.value)}
@@ -463,7 +557,7 @@ export function AdminOrdersTab({
                 className="h-9 w-full rounded-lg border border-[#E4E4E7] bg-white px-3 text-xs disabled:bg-[#F4F4F5]"
               >
                 {warehouses.length === 0 ? (
-                  <option value="main_warehouse">المستودع الرئيسي</option>
+                  <option value="main_warehouse">المخزن الرئيسي</option>
                 ) : (
                   warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)
                 )}

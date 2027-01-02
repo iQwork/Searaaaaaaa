@@ -184,16 +184,16 @@ export function AdminInventoryTab({
         action: 'create_warehouse',
         targetCollection: 'warehouses',
         targetId: id,
-        summary: `إنشاء مستودع: ${whName}`,
+        summary: `إنشاء مخزن: ${whName}`,
       });
       setWhName('');
       setWhLocation('');
       setWhManager('');
       setSelectedWarehouseId(id);
-      onNotify(`تم إنشاء المستودع "${whName}" بنجاح.`);
+      onNotify(`تم إنشاء المخزن "${whName}" بنجاح.`);
       await onRefresh();
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'فشل إنشاء المستودع.');
+      onNotify(err instanceof Error ? err.message : 'فشل إنشاء المخزن.');
     }
   };
 
@@ -204,7 +204,7 @@ export function AdminInventoryTab({
       action: w.isActive ? 'disable_warehouse' : 'enable_warehouse',
       targetCollection: 'warehouses',
       targetId: w.id,
-      summary: `${w.isActive ? 'تعطيل' : 'تفعيل'} المستودع: ${w.name}`,
+      summary: `${w.isActive ? 'تعطيل' : 'تفعيل'} المخزن: ${w.name}`,
     });
     await onRefresh();
   };
@@ -265,7 +265,7 @@ export function AdminInventoryTab({
           { labelAr: 'حالات فرق التدقيق', labelEn: 'Variances', value: String(kpis.varianceCount) },
         ],
         columns: [
-          { headerAr: 'المستودع', headerEn: 'Warehouse', align: 'right' },
+          { headerAr: 'المخزن', headerEn: 'Warehouse', align: 'right' },
           { headerAr: 'المنتج', headerEn: 'Product', align: 'right' },
           { headerAr: 'المتاح (ك)', headerEn: 'Avail', align: 'center' },
           { headerAr: 'الأمتار', headerEn: 'm²', align: 'center' },
@@ -345,14 +345,14 @@ export function AdminInventoryTab({
       {/* Warehouses Management */}
       <div className="space-y-4 rounded-xl border border-[#E4E4E7] bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-[#09090B]">المستودعات ({warehouses.length})</h3>
+          <h3 className="text-sm font-semibold text-[#09090B]">المخازن ({warehouses.length})</h3>
         </div>
         <form onSubmit={handleCreateWarehouse} className="grid grid-cols-1 gap-3 md:grid-cols-4">
-          <input required placeholder="اسم المستودع *" value={whName} onChange={(e) => setWhName(e.target.value)} className="h-9 rounded-lg border border-[#E4E4E7] px-3 text-xs focus:border-[#18181B] focus:outline-none" />
+          <input required placeholder="اسم المخزن *" value={whName} onChange={(e) => setWhName(e.target.value)} className="h-9 rounded-lg border border-[#E4E4E7] px-3 text-xs focus:border-[#18181B] focus:outline-none" />
           <input required placeholder="الموقع / العنوان *" value={whLocation} onChange={(e) => setWhLocation(e.target.value)} className="h-9 rounded-lg border border-[#E4E4E7] px-3 text-xs focus:border-[#18181B] focus:outline-none" />
-          <input placeholder="اسم أمين المستودع" value={whManager} onChange={(e) => setWhManager(e.target.value)} className="h-9 rounded-lg border border-[#E4E4E7] px-3 text-xs focus:border-[#18181B] focus:outline-none" />
+          <input placeholder="اسم أمين المخزن" value={whManager} onChange={(e) => setWhManager(e.target.value)} className="h-9 rounded-lg border border-[#E4E4E7] px-3 text-xs focus:border-[#18181B] focus:outline-none" />
           <button type="submit" className="h-9 rounded-lg border border-[#18181B] text-xs font-medium text-[#18181B] transition hover:bg-[#18181B] hover:text-white">
-            إضافة مستودع
+            إضافة مخزن
           </button>
         </form>
         {warehouses.length > 0 && (
@@ -381,7 +381,7 @@ export function AdminInventoryTab({
       {/* Stock Adjustment Form */}
       <div className="space-y-3 rounded-xl border border-[#E4E4E7] bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-[#09090B]">إضافة / تسوية رصيد منتج في المخزون</h3>
+          <h3 className="text-sm font-semibold text-[#09090B]">إضافة / تسوية في المخزن</h3>
           {onOpenScanner && (
             <button
               type="button"
@@ -400,7 +400,7 @@ export function AdminInventoryTab({
           </select>
           <select value={selectedWarehouseId || warehouses[0]?.id || 'main_warehouse'} onChange={(e) => setSelectedWarehouseId(e.target.value)} className="h-9 rounded-lg border border-[#E4E4E7] bg-white px-3 text-xs">
             {warehouses.length === 0 ? (
-              <option value="main_warehouse">المستودع الرئيسي</option>
+              <option value="main_warehouse">المخزن الرئيسي</option>
             ) : (
               warehouses.map((w) => (
                 <option key={w.id} value={w.id}>{w.name}</option>
@@ -445,7 +445,7 @@ export function AdminInventoryTab({
               onChange={(e) => setWarehouseFilter(e.target.value)}
               className="h-8 rounded-lg border border-[#E4E4E7] bg-white px-2.5 text-xs"
             >
-              <option value="all">كل المستودعات</option>
+              <option value="all">كل المخازن</option>
               {warehouses.map((w) => (
                 <option key={w.id} value={w.id}>{w.name}</option>
               ))}
@@ -475,7 +475,7 @@ export function AdminInventoryTab({
               onClick={() =>
                 exportToCsv(
                   'inventory-audit-report.csv',
-                  ['المستودع', 'المنتج', 'المتاح (ك)', 'الأمتار', 'القطع', 'تالف', 'مرتجع', 'صافي الدفتر', 'الفرق', 'القيمة بالتكلفة'],
+                  ['المخزن', 'المنتج', 'المتاح (ك)', 'الأمتار', 'القطع', 'تالف', 'مرتجع', 'صافي الدفتر', 'الفرق', 'القيمة بالتكلفة'],
                   filteredAudited.map((r) => [
                     warehouseMap[r.inv.warehouseId]?.name || r.inv.warehouseId,
                     productsMap[r.inv.productId]?.name || r.inv.productId,
@@ -500,7 +500,7 @@ export function AdminInventoryTab({
           <table className="w-full text-right text-xs">
             <thead className="border-b border-[#E4E4E7] bg-[#FAFAFA] text-[#71717A]">
               <tr>
-                <th className="px-4 py-3 font-medium">المستودع</th>
+                <th className="px-4 py-3 font-medium">المخزن</th>
                 <th className="px-4 py-3 font-medium">المنتج</th>
                 <th className="px-4 py-3 font-medium">المتاح</th>
                 <th className="px-4 py-3 font-medium">الأمتار (م²)</th>
@@ -576,7 +576,7 @@ export function AdminInventoryTab({
             <thead className="border-b border-[#E4E4E7] bg-[#FAFAFA] text-[#71717A]">
               <tr>
                 <th className="px-4 py-3 font-medium">التاريخ</th>
-                <th className="px-4 py-3 font-medium">المستودع</th>
+                <th className="px-4 py-3 font-medium">المخزن</th>
                 <th className="px-4 py-3 font-medium">النوع</th>
                 <th className="px-4 py-3 font-medium">المنتج</th>
                 <th className="px-4 py-3 font-medium">فرق الكارتونات</th>

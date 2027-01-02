@@ -82,9 +82,58 @@
   animation: btn-shimmer-sweep 0.85s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+@keyframes cart-shake {
+  0%, 100% { transform: scale(1) rotate(0deg); }
+  18% { transform: scale(1.12) rotate(-8deg); }
+  38% { transform: scale(1.14) rotate(7deg); }
+  58% { transform: scale(1.08) rotate(-5deg); }
+  78% { transform: scale(1.04) rotate(3deg); }
+}
+
+.animate-cart-shake {
+  animation: cart-shake 0.55s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+@keyframes cart-badge-pop {
+  0% { transform: scale(1); }
+  40% { transform: scale(1.45); }
+  75% { transform: scale(0.92); }
+  100% { transform: scale(1); }
+}
+
+.animate-cart-badge-pop {
+  animation: cart-badge-pop 0.45s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes barcode-scan-sweep {
+  0% { top: 6%; opacity: 0.25; }
+  12% { opacity: 0.95; }
+  50% { top: 88%; opacity: 0.95; }
+  88% { opacity: 0.95; }
+  100% { top: 6%; opacity: 0.25; }
+}
+
+.animate-barcode-scan {
+  animation: barcode-scan-sweep 3.2s ease-in-out infinite;
+}
+
+@keyframes subtle-ring-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(70, 95, 255, 0.38); }
+  70% { box-shadow: 0 0 0 10px rgba(70, 95, 255, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(70, 95, 255, 0); }
+}
+
+.animate-hint-pulse {
+  animation: subtle-ring-pulse 2.2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .showroom-marquee-track,
-  .btn-shimmer:hover::after {
+  .btn-shimmer:hover::after,
+  .animate-cart-shake,
+  .animate-cart-badge-pop,
+  .animate-barcode-scan,
+  .animate-hint-pulse {
     animation: none;
   }
 }

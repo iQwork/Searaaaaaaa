@@ -271,17 +271,33 @@ export async function issueInvoiceForOrder(params: {
   paidAmount: number;
   actorRole: 'root_owner' | 'main_admin';
   cogsEstimate?: number;
+  paymentPlan?: 'full' | 'partial' | 'credit';
+  downPayment?: number;
+  installmentCount?: number;
+  installmentMonths?: number;
+  monthlyInstallment?: number;
+  firstDueDate?: string;
+  guarantorName?: string;
+  guarantorPhone?: string;
+  guarantorIdNumber?: string;
+  guarantorAddress?: string;
+  guarantorWorkplace?: string;
+  guarantorNotes?: string;
 }): Promise<string> {
   const user = auth.currentUser;
   if (!user) throw new Error('يجب تسجيل الدخول.');
 
   const invoiceId = `inv_${Date.now()}`;
   const invoiceNumber = generateInvoiceNumber();
-  const remainingAmount = Math.max(0, params.order.finalTotal - params.paidAmount);
+  const safePaid = Math.max(0, Math.min(params.order.finalTotal, Number(params.paidAmount) || 0));
+  const remainingAmount = Math.max(0, params.order.finalTotal - safePaid);
+  const resolvedPlan =
+    params.paymentPlan ||
+    (remainingAmount <= 0 ? 'full' : safePaid > 0 ? 'partial' : 'credit');
 
   try {
     const batch = writeBatch(db);
-    batch.set(doc(db, 'invoices', invoiceId), {
+    const invoicePayload: Record<string, unknown> = {
       invoiceNumber,
       orderId: params.order.id,
       orderNumber: params.order.orderNumber,
@@ -295,18 +311,66 @@ export async function issueInvoiceForOrder(params: {
       subtotal: params.order.subtotal,
       discount: params.order.discountAmount,
       finalTotal: params.order.finalTotal,
-      paidAmount: params.paidAmount,
+      paidAmount: safePaid,
       remainingAmount,
+      paymentPlan: resolvedPlan,
       createdBy: user.uid,
       createdAt: serverTimestamp(),
-    });
+    };
+    if (params.order.mapLocation?.trim()) {
+      invoicePayload.mapLocation = params.order.mapLocation.trim().slice(0, 600);
+    }
+    if (typeof params.downPayment === 'number' && params.downPayment >= 0) {
+      invoicePayload.downPayment = Math.round(params.downPayment);
+    }
+    if (typeof params.installmentCount === 'number' && params.installmentCount > 0) {
+      invoicePayload.installmentCount = Math.round(params.installmentCount);
+    }
+    if (typeof params.installmentMonths === 'number' && params.installmentMonths > 0) {
+      invoicePayload.installmentMonths = Math.round(params.installmentMonths);
+    }
+    if (typeof params.monthlyInstallment === 'number' && params.monthlyInstallment >= 0) {
+      invoicePayload.monthlyInstallment = Math.round(params.monthlyInstallment);
+    }
+    if (params.firstDueDate?.trim()) {
+      invoicePayload.firstDueDate = params.firstDueDate.trim().slice(0, 40);
+    }
+    if (params.guarantorName?.trim()) {
+      invoicePayload.guarantorName = params.guarantorName.trim().slice(0, 140);
+    }
+    if (params.guarantorPhone?.trim()) {
+      invoicePayload.guarantorPhone = params.guarantorPhone.trim().slice(0, 40);
+    }
+    if (params.guarantorIdNumber?.trim()) {
+      invoicePayload.guarantorIdNumber = params.guarantorIdNumber.trim().slice(0, 60);
+    }
+    if (params.guarantorAddress?.trim()) {
+      invoicePayload.guarantorAddress = params.guarantorAddress.trim().slice(0, 300);
+    }
+    if (params.guarantorWorkplace?.trim()) {
+      invoicePayload.guarantorWorkplace = params.guarantorWorkplace.trim().slice(0, 160);
+    }
+    if (params.guarantorNotes?.trim()) {
+      invoicePayload.guarantorNotes = params.guarantorNotes.trim().slice(0, 500);
+    }
+    if (safePaid > 0) {
+      invoicePayload.paymentHistory = [
+        {
+          date: new Date().toISOString().slice(0, 10),
+          amount: Math.round(safePaid),
+          note: resolvedPlan === 'full' ? 'تسديد كامل عند الإصدار' : 'دفعة أولى (واصل)',
+          recordedBy: user.email || user.uid,
+        },
+      ];
+    }
+
+    batch.set(doc(db, 'invoices', invoiceId), invoicePayload);
 
     batch.update(doc(db, 'orders', params.order.id), {
       invoiceId,
       updatedAt: serverTimestamp(),
     });
 
-    const safePaid = Math.max(0, Math.min(params.order.finalTotal, Number(params.paidAmount) || 0));
     if (safePaid > 0) {
       batch.set(doc(db, 'financialTransactions', `tx_rev_${Date.now()}`), {
         type: 'sale_revenue',
@@ -389,6 +453,8 @@ export async function settleInvoicePayment(params: {
   currentPaid: number;
   finalTotal: number;
   paymentAmount: number;
+  note?: string;
+  existingHistory?: { date: string; amount: number; note?: string; recordedBy?: string }[];
   actorRole: 'root_owner' | 'main_admin';
 }): Promise<void> {
   const user = auth.currentUser;
@@ -401,11 +467,21 @@ export async function settleInvoicePayment(params: {
 
   const nextPaid = params.currentPaid + actualPay;
   const nextRemaining = Math.max(0, params.finalTotal - nextPaid);
+  const nextHistory = [
+    ...(params.existingHistory || []),
+    {
+      date: new Date().toISOString().slice(0, 10),
+      amount: Math.round(actualPay),
+      note: (params.note || 'دفعة قسط / تسديد').slice(0, 120),
+      recordedBy: user.email || user.uid,
+    },
+  ].slice(-60);
 
   const batch = writeBatch(db);
   batch.update(doc(db, 'invoices', params.invoiceId), {
     paidAmount: nextPaid,
     remainingAmount: nextRemaining,
+    paymentHistory: nextHistory,
   });
   batch.set(doc(db, 'financialTransactions', `tx_pay_${Date.now()}`), {
     type: 'customer_payment',

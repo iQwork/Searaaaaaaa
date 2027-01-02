@@ -2,18 +2,24 @@ import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useStat
 import { sendEmailVerification } from 'firebase/auth';
 import {
   collection,
+  doc,
   getCountFromServer,
   getDocs,
   limit,
   onSnapshot,
   query,
+  serverTimestamp,
+  updateDoc,
   where,
 } from 'firebase/firestore';
 import {
-  Activity,
   ArrowLeft,
+  BellRing,
+  Box,
   Building2,
   CreditCard,
+  Database,
+  HandCoins,
   LayoutDashboard,
   LogOut,
   Megaphone,
@@ -21,6 +27,7 @@ import {
   Package,
   RefreshCw,
   ScanLine,
+  Search,
   Settings,
   ShoppingCart,
   TrendingUp,
@@ -42,6 +49,12 @@ import { db } from '../../firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { useStore } from '../../contexts/StoreContext';
 import { initializeStorefrontCatalog } from '../../services/firestoreService';
+import { singleFlight } from '../../services/browserComputeEngine';
+import { trackFirestoreOp } from '../../services/firestoreQuotaTracker';
+import { useSmartAlertRunner } from '../../services/useSmartAlertRunner';
+import { QuotaUsagePanel } from '../common/QuotaUsagePanel';
+import { NotificationCenterBell } from '../common/NotificationCenterBell';
+import { NotificationSettingsPanel } from '../common/NotificationSettingsPanel';
 import type {
   AdvertisementRecord,
   AuditLogRecord,
@@ -83,10 +96,12 @@ type AdminSection =
   | 'orders'
   | 'inventory'
   | 'accounting'
+  | 'debts'
   | 'branches'
   | 'customers'
   | 'ads'
-  | 'audit'
+  | 'notifications'
+  | 'quota'
   | 'settings';
 
 interface NavGroup {
@@ -114,18 +129,20 @@ const NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
-    title: 'الكتالوج والمخزون',
+    title: 'الكتالوج والمخزن',
     items: [
       { id: 'catalog', label: 'المنتجات والأقسام', icon: Package },
-      { id: 'inventory', label: 'المخزون والتدقيق', icon: Warehouse },
+      { id: 'inventory', label: 'المخزن والتدقيق', icon: Warehouse },
     ],
   },
   {
     title: 'المالية والنظام',
     items: [
-      { id: 'accounting', label: 'المحاسبة والأقساط', icon: CreditCard },
+      { id: 'debts', label: 'الديون والأقساط', icon: HandCoins },
+      { id: 'accounting', label: 'المحاسبة والمصاريف', icon: CreditCard },
       { id: 'ads', label: 'الإعلانات والخصومات', icon: Megaphone },
-      { id: 'audit', label: 'سجل العمليات', icon: Activity },
+      { id: 'notifications', label: 'الإشعارات والتذكيرات', icon: BellRing },
+      { id: 'quota', label: 'استهلاك الخطة اليومي', icon: Database },
       { id: 'settings', label: 'إعدادات المتجر', icon: Settings },
     ],
   },
@@ -159,6 +176,8 @@ function canAccessAdminSection(
     canManageOrders: boolean;
     canManageAds: boolean;
     canManageSettings: boolean;
+    canManageDebts?: boolean;
+    canViewQuotaStats?: boolean;
   }
 ): boolean {
   if (role === 'root_owner') return true;
@@ -169,7 +188,7 @@ function canAccessAdminSection(
     case 'orders':
       return perms.canManageOrders;
     case 'customers':
-      return perms.canManageOrders || perms.canManageAccounting;
+      return perms.canManageOrders || perms.canManageAccounting || Boolean(perms.canManageDebts);
     case 'branches':
       return perms.canManageBranches || perms.canManageBranchPricing || perms.canTogglePrices;
     case 'catalog':
@@ -178,10 +197,14 @@ function canAccessAdminSection(
       return perms.canManageInventory;
     case 'accounting':
       return perms.canManageAccounting;
+    case 'debts':
+      return Boolean(perms.canManageDebts) || perms.canManageAccounting;
     case 'ads':
       return perms.canManageAds;
-    case 'audit':
-      return perms.canManageSettings;
+    case 'notifications':
+      return true;
+    case 'quota':
+      return Boolean(perms.canViewQuotaStats);
     case 'settings':
       return perms.canManageSettings;
     default:
@@ -196,6 +219,8 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
   const [section, setSection] = useState<AdminSection>('overview');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [globalOrderSearch, setGlobalOrderSearch] = useState('');
+  const [orderSearchTrigger, setOrderSearchTrigger] = useState<{ q: string; seq: number }>({ q: '', seq: 0 });
   const [notice, setNotice] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -224,6 +249,8 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
   const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
 
   const loadedTabsRef = useRef<Set<string>>(new Set());
+  const branchesRef = useRef<BranchRecord[]>([]);
+  branchesRef.current = branches;
   const isAuthorized = role === 'root_owner' || role === 'main_admin';
   const actorRole: 'root_owner' | 'main_admin' = role === 'root_owner' ? 'root_owner' : 'main_admin';
   const canUsePosScanner =
@@ -256,6 +283,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
         if (target === 'overview') {
           if (role === 'root_owner' || permissions.canManageAccounting) {
             const txSnap = await getDocs(query(collection(db, 'financialTransactions'), limit(120)));
+            trackFirestoreOp('reads', 'financialTransactions', Math.max(1, txSnap.size));
             setTransactions(txSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<FinancialTxRecord, 'id'>) })));
           } else {
             setTransactions([]);
@@ -267,6 +295,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
           if (force || !loadedTabsRef.current.has('costs')) {
             tasks.push(
               getDocs(query(collection(db, 'productCosts'), limit(150))).then((snap) => {
+                trackFirestoreOp('reads', 'productCosts', Math.max(1, snap.size));
                 const cm: Record<string, ProductCostRecord> = {};
                 for (const d of snap.docs) cm[d.id] = d.data() as ProductCostRecord;
                 setCostsMap(cm);
@@ -277,6 +306,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
           if (force || !loadedTabsRef.current.has('warehouses')) {
             tasks.push(
               getDocs(query(collection(db, 'warehouses'), limit(20))).then((snap) => {
+                trackFirestoreOp('reads', 'warehouses', Math.max(1, snap.size));
                 setWarehouses(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WarehouseRecord, 'id'>) })));
                 loadedTabsRef.current.add('warehouses');
               })
@@ -288,10 +318,12 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
         if (target === 'inventory') {
           const tasks: Promise<void>[] = [
             getDocs(query(collection(db, 'warehouses'), limit(20))).then((wSnap) => {
+              trackFirestoreOp('reads', 'warehouses', Math.max(1, wSnap.size));
               setWarehouses(wSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WarehouseRecord, 'id'>) })));
               loadedTabsRef.current.add('warehouses');
             }),
             getDocs(query(collection(db, 'inventoryMovements'), limit(200))).then((mSnap) => {
+              trackFirestoreOp('reads', 'inventoryMovements', Math.max(1, mSnap.size));
               const movList = mSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InventoryMovementRecord, 'id'>) }));
               movList.sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0));
               setMovements(movList);
@@ -300,6 +332,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
           if (force || !loadedTabsRef.current.has('costs')) {
             tasks.push(
               getDocs(query(collection(db, 'productCosts'), limit(150))).then((snap) => {
+                trackFirestoreOp('reads', 'productCosts', Math.max(1, snap.size));
                 const cm: Record<string, ProductCostRecord> = {};
                 for (const d of snap.docs) cm[d.id] = d.data() as ProductCostRecord;
                 setCostsMap(cm);
@@ -318,6 +351,11 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
             getDocs(query(collection(db, 'expenses'), limit(120))),
             getDocs(query(collection(db, 'financialTransactions'), limit(200))),
           ]);
+          trackFirestoreOp('reads', 'warehouses', Math.max(1, wSnap.size));
+          trackFirestoreOp('reads', 'suppliers', Math.max(1, suSnap.size));
+          trackFirestoreOp('reads', 'purchases', Math.max(1, puSnap.size));
+          trackFirestoreOp('reads', 'expenses', Math.max(1, exSnap.size));
+          trackFirestoreOp('reads', 'financialTransactions', Math.max(1, txSnap.size));
           setWarehouses(wSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<WarehouseRecord, 'id'>) })));
           setSuppliers(suSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SupplierRecord, 'id'>) })));
           setPurchases(puSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PurchaseRecord, 'id'>) })));
@@ -330,6 +368,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
           if (role === 'root_owner' || permissions.canManageBranchPricing) {
             try {
               const bpSnap = await getDocs(query(collection(db, 'branchPricing'), limit(500)));
+              trackFirestoreOp('reads', 'branchPricing', Math.max(1, bpSnap.size));
               const bpMap: Record<string, BranchPricingRecord> = {};
               for (const d of bpSnap.docs) {
                 bpMap[d.id] = { id: d.id, ...(d.data() as Omit<BranchPricingRecord, 'id'>) };
@@ -339,14 +378,16 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
               setBranchPricingMap({});
             }
           }
-          if (branches.length > 0) {
+          const currentBranches = branchesRef.current;
+          if (currentBranches.length > 0) {
             const vc: Record<string, number> = {};
             await Promise.all(
-              branches.map(async (b) => {
+              currentBranches.map(async (b) => {
                 try {
                   const cnt = await getCountFromServer(
                     query(collection(db, 'branchVisits'), where('branchId', '==', b.slug))
                   );
+                  trackFirestoreOp('reads', 'branchVisits', 1);
                   vc[b.slug] = cnt.data().count;
                 } catch {
                   vc[b.slug] = 0;
@@ -354,11 +395,15 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
               })
             );
             setBranchVisits(vc);
+            visitsFetchedForRef.current = currentBranches.map((b) => b.slug).join('|');
           }
         }
 
         if (target === 'customers') {
-          const cuSnap = await getDocs(query(collection(db, 'customers'), limit(150)));
+          const cuSnap = await singleFlight('admin_customers_load', () =>
+            getDocs(query(collection(db, 'customers'), limit(150)))
+          );
+          trackFirestoreOp('reads', 'customers', Math.max(1, cuSnap.size));
           setCustomers(cuSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CustomerRecord, 'id'>) })));
         }
 
@@ -367,15 +412,10 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
             getDocs(query(collection(db, 'discounts'), limit(50))),
             getDocs(query(collection(db, 'advertisements'), limit(50))),
           ]);
+          trackFirestoreOp('reads', 'discounts', Math.max(1, diSnap.size));
+          trackFirestoreOp('reads', 'advertisements', Math.max(1, adSnap.size));
           setDiscounts(diSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<DiscountRecord, 'id'>) })));
           setAllAds(adSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AdvertisementRecord, 'id'>) })));
-        }
-
-        if (target === 'audit') {
-          const alSnap = await getDocs(query(collection(db, 'auditLogs'), limit(120)));
-          const alList = alSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AuditLogRecord, 'id'>) }));
-          alList.sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0));
-          setAuditLogs(alList);
         }
 
         loadedTabsRef.current.add(target);
@@ -383,7 +423,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
         setNotice(err instanceof Error ? err.message : 'تعذر تحميل بعض بيانات القسم.');
       }
     },
-    [isAuthorized, role, permissions, canUsePosScanner, scannerOpen, branches]
+    [isAuthorized, role, permissions, canUsePosScanner, scannerOpen]
   );
 
   useEffect(() => {
@@ -411,6 +451,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
             const cnt = await getCountFromServer(
               query(collection(db, 'branchVisits'), where('branchId', '==', b.slug))
             );
+            trackFirestoreOp('reads', 'branchVisits', 1);
             vc[b.slug] = cnt.data().count;
           } catch {
             vc[b.slug] = 0;
@@ -424,6 +465,21 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
     };
   }, [isAuthorized, section, branches]);
 
+  // Zero-read live alerts & custom scheduled reminders (in-app + browser/phone push)
+  useSmartAlertRunner({
+    enabled: isAuthorized,
+    orders,
+    invoices,
+    inventory,
+    lowStockThreshold: settings.lowStockThreshold ?? 20,
+    onNavigateSection: (sec) => {
+      const allowed = sec as AdminSection;
+      if (canAccessAdminSection(allowed, role, permissions)) {
+        setSection(allowed);
+      }
+    },
+  });
+
   // Real-time listeners strictly gated by each admin's actual permissions (least-privilege + minimal reads)
   useEffect(() => {
     if (!isAuthorized) return;
@@ -433,6 +489,8 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
         onSnapshot(
           query(collection(db, 'orders'), limit(60)),
           (snap) => {
+            trackFirestoreOp('listeners', 'orders', 1);
+            trackFirestoreOp('reads', 'orders', Math.max(1, snap.docChanges().length));
             const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<OrderRecord, 'id'>) }));
             list.sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0));
             setOrders(list);
@@ -448,6 +506,8 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
         onSnapshot(
           query(collection(db, 'inventory'), limit(120)),
           (snap) => {
+            trackFirestoreOp('listeners', 'inventory', 1);
+            trackFirestoreOp('reads', 'inventory', Math.max(1, snap.docChanges().length));
             setInventory(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InventoryRecord, 'id'>) })));
           },
           () => {}
@@ -461,6 +521,8 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
         onSnapshot(
           query(collection(db, 'invoices'), limit(80)),
           (snap) => {
+            trackFirestoreOp('listeners', 'invoices', 1);
+            trackFirestoreOp('reads', 'invoices', Math.max(1, snap.docChanges().length));
             const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InvoiceRecord, 'id'>) }));
             list.sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0));
             setInvoices(list);
@@ -481,6 +543,8 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
         onSnapshot(
           query(collection(db, 'branches'), limit(50)),
           (snap) => {
+            trackFirestoreOp('listeners', 'branches', 1);
+            trackFirestoreOp('reads', 'branches', Math.max(1, snap.docChanges().length));
             setBranches(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BranchRecord, 'id'>) })));
           },
           () => {}
@@ -789,7 +853,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                     ? analytics.pendingOrders
                     : item.id === 'inventory' && analytics.lowStockCount > 0
                     ? analytics.lowStockCount
-                    : item.id === 'accounting' && analytics.openInvoicesCount > 0
+                    : item.id === 'debts' && analytics.openInvoicesCount > 0
                     ? analytics.openInvoicesCount
                     : 0;
                 return (
@@ -899,9 +963,73 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
           </div>
 
           <div className="flex items-center gap-2">
-            <span className="hidden rounded-md border border-[#E4E4E7] bg-[#FAFAFA] px-2.5 py-1 text-[11px] font-medium text-[#52525B] md:inline-flex">
+            {/* Quick Global Order Search (paste ORD-2027-XXXXXX from WhatsApp) */}
+            {canAccessAdminSection('orders', role, permissions) && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const q = globalOrderSearch.trim();
+                  if (!q) return;
+                  setSection('orders');
+                  setOrderSearchTrigger((prev) => ({ q, seq: prev.seq + 1 }));
+                }}
+                className="relative hidden items-center sm:flex"
+              >
+                <Search className="pointer-events-none absolute right-2.5 h-3.5 w-3.5 text-[#71717A]" />
+                <input
+                  value={globalOrderSearch}
+                  onChange={(e) => setGlobalOrderSearch(e.target.value)}
+                  placeholder="بحث برقم الطلب (ORD-...)"
+                  dir="ltr"
+                  className="h-9 w-48 rounded-lg border border-[#E4E4E7] bg-[#FAFAFA] pl-3 pr-8 font-mono text-[11px] text-[#09090B] placeholder-[#A1A1AA] transition focus:w-56 focus:border-[#18181B] focus:bg-white focus:outline-none lg:w-56"
+                />
+              </form>
+            )}
+            <span className="hidden rounded-md border border-[#E4E4E7] bg-[#FAFAFA] px-2.5 py-1 text-[11px] font-medium text-[#52525B] xl:inline-flex">
               الأسعار: {settings.showMainStorePrices ? 'ظاهرة' : 'واتساب'}
             </span>
+            {(role === 'root_owner' || permissions.canUseRoomVisualizer === true) && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const nextVal = !(settings.roomVisualizerEnabled !== false);
+                    try {
+                      await updateDoc(doc(db, 'systemSettings', 'global'), {
+                        roomVisualizerEnabled: nextVal,
+                        updatedAt: serverTimestamp(),
+                      });
+                      setNotice(
+                        nextVal
+                          ? 'تم تفعيل ميزة «جرّب السيراميك في غرفتك 3D» في الواجهة الرئيسية.'
+                          : 'تم إخفاء ميزة «جرّب السيراميك في غرفتك 3D» من الواجهة الرئيسية.'
+                      );
+                    } catch {
+                      setNotice('لا تملك صلاحية تعديل ميزة المعاينة ثلاثية الأبعاد.');
+                    }
+                  }}
+                  title="إظهار أو إخفاء ميزة الغرفة 3D للزبائن"
+                  className={`flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-semibold transition ${
+                    settings.roomVisualizerEnabled !== false
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                      : 'border-[#E4E4E7] bg-white text-[#52525B] hover:bg-[#F4F4F5]'
+                  }`}
+                >
+                  <Box className="h-3.5 w-3.5" />
+                  <span className="hidden md:inline">
+                    غرفتك 3D: {settings.roomVisualizerEnabled !== false ? 'مفعّل' : 'مخفي'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/room-planner')}
+                  title="معاينة الغرفة ثلاثية الأبعاد"
+                  className="hidden h-9 items-center gap-1 rounded-lg border border-[#C8A97E] bg-[#18181B] px-2.5 text-[11px] font-bold text-[#F5E4C3] transition hover:bg-[#27272A] lg:flex"
+                >
+                  <span>فتح 3D</span>
+                </button>
+              </div>
+            )}
             {canUsePosScanner && (
               <button
                 type="button"
@@ -913,6 +1041,16 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                 <span className="sm:hidden">مسح</span>
               </button>
             )}
+            <NotificationCenterBell
+              theme="light"
+              onNavigateSection={(sec) => {
+                const target = sec as AdminSection;
+                if (canAccessAdminSection(target, role, permissions)) {
+                  setSection(target);
+                }
+              }}
+              onOpenSettings={() => setSection('notifications')}
+            />
             <button
               type="button"
               onClick={() => void handleRefreshAll()}
@@ -1191,11 +1329,11 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                     onClick={async () => {
                       await initializeStorefrontCatalog(actorRole);
                       await handleRefreshAll();
-                      setNotice('تمت تهيئة المعرض والمستودع الرئيسي بنجاح.');
+                      setNotice('تمت تهيئة المعرض والمخزن الرئيسي بنجاح.');
                     }}
                     className="mt-4 h-10 rounded-lg bg-[#18181B] px-6 text-xs font-semibold text-white transition hover:bg-[#27272A]"
                   >
-                    تهيئة الكتالوج والمستودع الأساسي
+                    تهيئة الكتالوج والمخزن الأساسي
                   </button>
                 </div>
               )}
@@ -1223,6 +1361,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
               costsMap={costsMap}
               warehouses={warehouses}
               actorRole={actorRole}
+              initialOrderSearch={orderSearchTrigger}
               onRefresh={handleRefreshAll}
               onNotify={setNotice}
             />
@@ -1244,8 +1383,11 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
             />
           )}
 
-          {section === 'accounting' && canAccessAdminSection('accounting', role, permissions) && (
+          {(section === 'accounting' || section === 'debts') && canAccessAdminSection(section, role, permissions) && (
             <AdminAccountingTab
+              key={section}
+              initialSubTab={section === 'debts' ? 'receivables' : 'overview'}
+              debtsOnlyMode={section === 'debts'}
               settings={settings}
               products={products}
               warehouses={warehouses}
@@ -1264,7 +1406,6 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
           {(section === 'branches' ||
             section === 'customers' ||
             section === 'ads' ||
-            section === 'audit' ||
             section === 'settings') &&
             canAccessAdminSection(section, role, permissions) && (
               <AdminOperationsTab
@@ -1272,6 +1413,7 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                 settings={settings}
                 branches={branches}
                 products={products}
+                mainPricingMap={pricingMap}
                 branchPricingMap={branchPricingMap}
                 orders={orders}
                 branchVisits={branchVisits}
@@ -1288,6 +1430,14 @@ export function AdminDashboard({ onNavigate }: { onNavigate: (path: string) => v
                 onNotify={setNotice}
               />
             )}
+
+          {section === 'notifications' && (
+            <NotificationSettingsPanel theme="light" />
+          )}
+
+          {section === 'quota' && canAccessAdminSection('quota', role, permissions) && (
+            <QuotaUsagePanel theme="light" />
+          )}
         </main>
       </div>
 

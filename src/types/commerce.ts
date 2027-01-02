@@ -46,6 +46,9 @@ export interface AdminPermissions {
   canManageOrders: boolean;
   canManageAds: boolean;
   canManageSettings: boolean;
+  canManageDebts: boolean;
+  canUseRoomVisualizer: boolean;
+  canViewQuotaStats: boolean;
 }
 
 export interface SystemOwnerRecord {
@@ -345,6 +348,20 @@ export interface InvoiceRecord {
   finalTotal: number;
   paidAmount: number;
   remainingAmount: number;
+  mapLocation?: string;
+  paymentPlan?: 'full' | 'partial' | 'credit';
+  downPayment?: number;
+  installmentCount?: number;
+  installmentMonths?: number;
+  monthlyInstallment?: number;
+  firstDueDate?: string;
+  guarantorName?: string;
+  guarantorPhone?: string;
+  guarantorIdNumber?: string;
+  guarantorAddress?: string;
+  guarantorWorkplace?: string;
+  guarantorNotes?: string;
+  paymentHistory?: { date: string; amount: number; note?: string; recordedBy?: string }[];
   createdBy: string;
   createdAt?: Timestamp;
 }
@@ -367,6 +384,8 @@ export interface ExpenseRecord {
   title: string;
   amount: number;
   note?: string;
+  employeeName?: string;
+  isPaid?: boolean;
   createdBy: string;
   createdAt?: Timestamp;
 }
@@ -426,8 +445,14 @@ export interface SystemSettingsRecord {
   mapUrl?: string;
   instagramUrl?: string;
   facebookUrl?: string;
+  tiktokUrl?: string;
+  youtubeUrl?: string;
+  telegramUrl?: string;
+  snapchatUrl?: string;
+  customLinks?: BranchCustomLink[];
   currency: string;
   deliveryFee?: number;
+  deliveryFeesByGovernorate?: Record<string, number>;
   freeDeliveryThreshold?: number;
   taxPercent?: number;
   invoiceFooterNote?: string;
@@ -439,6 +464,7 @@ export interface SystemSettingsRecord {
   showMainStorePrices: boolean;
   showProducts: boolean;
   adsEnabled?: boolean;
+  roomVisualizerEnabled?: boolean;
   ordersEnabled: boolean;
   maxBranches?: number;
   catalogVersion?: number;

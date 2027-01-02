@@ -47,6 +47,8 @@ function readSavedTemplate(): InvoicePdfTemplate {
 }
 
 interface Props {
+  initialSubTab?: 'overview' | 'pnl' | 'receivables' | 'reports' | 'invoices' | 'suppliers' | 'expenses';
+  debtsOnlyMode?: boolean;
   settings: SystemSettingsRecord;
   products: ProductRecord[];
   warehouses: WarehouseRecord[];
@@ -61,7 +63,11 @@ interface Props {
   onNotify: (msg: string) => void;
 }
 
+type AccountingSubTab = 'pnl' | 'receivables' | 'reports' | 'invoices' | 'suppliers' | 'expenses';
+
 export function AdminAccountingTab({
+  initialSubTab,
+  debtsOnlyMode = false,
   settings,
   products,
   warehouses,
@@ -75,7 +81,12 @@ export function AdminAccountingTab({
   onRefresh,
   onNotify,
 }: Props) {
-  const [sub, setSub] = useState<'pnl' | 'receivables' | 'reports' | 'invoices' | 'suppliers' | 'expenses'>('pnl');
+  const resolvedInitialSub: AccountingSubTab = debtsOnlyMode
+    ? 'receivables'
+    : initialSubTab && initialSubTab !== 'overview'
+    ? initialSubTab
+    : 'pnl';
+  const [sub, setSub] = useState<AccountingSubTab>(resolvedInitialSub);
   const [previewInvoice, setPreviewInvoice] = useState<InvoiceRecord | null>(null);
   const [pdfTemplate, setPdfTemplate] = useState<InvoicePdfTemplate>(() => readSavedTemplate());
   const [recFilter, setRecFilter] = useState<'all' | 'open' | 'partial' | 'unpaid' | 'paid'>('open');
@@ -104,6 +115,20 @@ export function AdminAccountingTab({
   // Settle customer invoice debt state
   const [settleInvId, setSettleInvId] = useState<string | null>(null);
   const [settleInvAmount, setSettleInvAmount] = useState<number>(0);
+  const [settleInvNote, setSettleInvNote] = useState('');
+
+  // Iraqi legal guarantor & installment plan editor state
+  const [guarantorInvId, setGuarantorInvId] = useState<string | null>(null);
+  const [gName, setGName] = useState('');
+  const [gPhone, setGPhone] = useState('');
+  const [gIdNumber, setGIdNumber] = useState('');
+  const [gAddress, setGAddress] = useState('');
+  const [gWorkplace, setGWorkplace] = useState('');
+  const [gNotes, setGNotes] = useState('');
+  const [gFirstDueDate, setGFirstDueDate] = useState('');
+  const [gInstallmentCount, setGInstallmentCount] = useState(3);
+  const [gInstallmentMonths, setGInstallmentMonths] = useState(3);
+  const [gSaving, setGSaving] = useState(false);
 
   // Purchase form
   const [purSupId, setPurSupId] = useState('');
@@ -120,6 +145,15 @@ export function AdminAccountingTab({
   const [expTitle, setExpTitle] = useState('');
   const [expAmount, setExpAmount] = useState(0);
   const [expNote, setExpNote] = useState('');
+  const [expEmployeeName, setExpEmployeeName] = useState('');
+  const [expIsPaid, setExpIsPaid] = useState(true);
+  const [togglingExpId, setTogglingExpId] = useState<string | null>(null);
+
+  const enrichInvoiceForPdf = (inv: InvoiceRecord): InvoiceRecord => {
+    if (inv.mapLocation) return inv;
+    const matched = orders.find((o) => o.id === inv.orderId || (inv.orderNumber && o.orderNumber === inv.orderNumber));
+    return matched?.mapLocation ? { ...inv, mapLocation: matched.mapLocation } : inv;
+  };
 
   // True Profit & Loss Separation (never treat revenue as net profit!)
   const pnl = useMemo(() => {
@@ -357,8 +391,61 @@ export function AdminAccountingTab({
       actorRole,
     });
 
-    onNotify('تم تسجيل عملية الشراء وإضافة الكمية للمخزون وتحديث رصيد المورد.');
+    onNotify('تم تسجيل عملية الشراء وإضافة الكمية للمخزن وتحديث رصيد المورد.');
     await onRefresh();
+  };
+
+  const openGuarantorEditor = (inv: InvoiceRecord) => {
+    if (guarantorInvId === inv.id) {
+      setGuarantorInvId(null);
+      return;
+    }
+    setGuarantorInvId(inv.id);
+    setGName(inv.guarantorName || '');
+    setGPhone(inv.guarantorPhone || '');
+    setGIdNumber(inv.guarantorIdNumber || '');
+    setGAddress(inv.guarantorAddress || '');
+    setGWorkplace(inv.guarantorWorkplace || '');
+    setGNotes(inv.guarantorNotes || '');
+    setGFirstDueDate(inv.firstDueDate || '');
+    setGInstallmentCount(Math.max(1, Number(inv.installmentCount || planMonths || 3)));
+    setGInstallmentMonths(Math.max(1, Number(inv.installmentMonths || planMonths || 3)));
+  };
+
+  const handleSaveGuarantorDetails = async (inv: InvoiceRecord) => {
+    setGSaving(true);
+    try {
+      const count = Math.max(1, Math.round(gInstallmentCount) || 1);
+      const months = Math.max(1, Math.round(gInstallmentMonths) || 1);
+      const baseRemaining = Math.max(0, Number(inv.remainingAmount || 0));
+      const nextMonthly = count > 0 ? Math.ceil(baseRemaining / count) : 0;
+      await updateDoc(doc(db, 'invoices', inv.id), {
+        guarantorName: gName.trim(),
+        guarantorPhone: gPhone.trim(),
+        guarantorIdNumber: gIdNumber.trim(),
+        guarantorAddress: gAddress.trim(),
+        guarantorWorkplace: gWorkplace.trim(),
+        guarantorNotes: gNotes.trim(),
+        firstDueDate: gFirstDueDate.trim(),
+        installmentCount: count,
+        installmentMonths: months,
+        monthlyInstallment: nextMonthly,
+      });
+      await writeAuditLog({
+        actorRole,
+        action: 'update_invoice_guarantor',
+        targetCollection: 'invoices',
+        targetId: inv.id,
+        summary: `تحديث بيانات الكفيل القانوني والأقساط للفاتورة ${inv.invoiceNumber}`,
+      });
+      setGuarantorInvId(null);
+      onNotify(`تم حفظ بيانات الكفيل القانوني وخطة الأقساط للفاتورة ${inv.invoiceNumber}.`);
+      await onRefresh();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'تعذر حفظ بيانات الكفيل القانوني.');
+    } finally {
+      setGSaving(false);
+    }
   };
 
   const handleAddExpense = async (e: React.FormEvent) => {
@@ -366,36 +453,66 @@ export function AdminAccountingTab({
     const uid = auth.currentUser?.uid;
     if (!uid) return;
     const id = `exp_${Date.now()}`;
+    const cleanAmount = Math.max(0, Number(expAmount) || 0);
+    const empName = expCat === 'salaries' ? expEmployeeName.trim() : '';
+    const paidFlag = expCat === 'salaries' ? expIsPaid : true;
     await setDoc(doc(db, 'expenses', id), {
       category: expCat,
-      title: expTitle.trim(),
-      amount: Math.max(0, Number(expAmount) || 0),
+      title: expTitle.trim() || (empName ? `راتب ${empName}` : ''),
+      amount: cleanAmount,
       note: expNote.trim(),
+      ...(empName ? { employeeName: empName } : {}),
+      isPaid: paidFlag,
       createdBy: uid,
       createdAt: serverTimestamp(),
     });
-    await setDoc(doc(db, 'financialTransactions', `tx_exp_${Date.now()}`), {
-      type: 'expense',
-      direction: 'out',
-      amount: Math.max(0, Number(expAmount) || 0),
-      referenceId: id,
-      branchId: 'main_store',
-      description: `مصروف (${EXPENSE_CATEGORY_LABELS[expCat]}): ${expTitle}`,
-      createdBy: uid,
-      createdAt: serverTimestamp(),
-    });
+    if (paidFlag) {
+      await setDoc(doc(db, 'financialTransactions', `tx_exp_${Date.now()}`), {
+        type: 'expense',
+        direction: 'out',
+        amount: cleanAmount,
+        referenceId: id,
+        branchId: 'main_store',
+        description: `مصروف (${EXPENSE_CATEGORY_LABELS[expCat]}): ${expTitle.trim()}${empName ? ` — ${empName}` : ''}`,
+        createdBy: uid,
+        createdAt: serverTimestamp(),
+      });
+    }
     await writeAuditLog({
       actorRole,
       action: 'record_expense',
       targetCollection: 'expenses',
       targetId: id,
-      summary: `تسجيل مصروف: ${expTitle} بقيمة ${formatIQD(expAmount)}`,
+      summary: `تسجيل مصروف: ${expTitle}${empName ? ` (${empName} - ${paidFlag ? 'مسدد' : 'غير مسدد'})` : ''} بقيمة ${formatIQD(cleanAmount)}`,
     });
     setExpTitle('');
     setExpAmount(0);
     setExpNote('');
-    onNotify('تم تسجيل المصروف وخصمه من الصندوق.');
+    setExpEmployeeName('');
+    setExpIsPaid(true);
+    onNotify(paidFlag ? 'تم تسجيل المصروف وخصمه من الصندوق.' : 'تم تسجيل راتب الموظف بحالة «غير مسدد».');
     await onRefresh();
+  };
+
+  const handleToggleExpensePaid = async (exp: ExpenseRecord) => {
+    setTogglingExpId(exp.id);
+    try {
+      const nextPaid = exp.isPaid === false ? true : false;
+      await updateDoc(doc(db, 'expenses', exp.id), { isPaid: nextPaid });
+      await writeAuditLog({
+        actorRole,
+        action: 'toggle_expense_paid',
+        targetCollection: 'expenses',
+        targetId: exp.id,
+        summary: `تغيير حالة دفع (${exp.title}${exp.employeeName ? ` - ${exp.employeeName}` : ''}) إلى ${nextPaid ? 'مسدد' : 'غير مسدد'}`,
+      });
+      onNotify(`تم تحديث حالة الدفع إلى: ${nextPaid ? 'مسدد' : 'غير مسدد'}.`);
+      await onRefresh();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'تعذر تحديث حالة الدفع.');
+    } finally {
+      setTogglingExpId(null);
+    }
   };
 
   const sortedTransactions = useMemo(
@@ -475,29 +592,38 @@ export function AdminAccountingTab({
     <div className="space-y-5">
       {/* Studio Admin Sub-Navigation + Comprehensive Export Bar */}
       <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E4E4E7] bg-white p-3 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
-        <div className="flex flex-wrap gap-1.5">
-          {[
-            { id: 'pnl', label: 'الأرباح والخسائر والصندوق' },
-            { id: 'receivables', label: `الأقساط والذمم (${openInvoicesCount})` },
-            { id: 'reports', label: 'التقارير الدورية' },
-            { id: 'invoices', label: `الفواتير (${invoices.length})` },
-            { id: 'suppliers', label: `الموردون والمشتريات (${suppliers.length})` },
-            { id: 'expenses', label: `المصروفات (${expenses.length})` },
-          ].map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setSub(t.id as typeof sub)}
-              className={`rounded-lg px-3.5 py-2 text-xs font-medium transition ${
-                sub === t.id
-                  ? 'bg-[#18181B] text-white shadow-xs'
-                  : 'border border-[#E4E4E7] bg-[#FAFAFA] text-[#3F3F46] hover:bg-[#F4F4F5]'
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
+        {debtsOnlyMode ? (
+          <div className="px-1">
+            <h2 className="text-sm font-bold text-[#09090B]">الديون والأقساط والكفيل القانوني</h2>
+            <p className="text-[11px] text-[#71717A]">
+              متابعة ذمم العملاء، خطط التقسيط والدفعة الأولى، بيانات الكفيل القانوني حسب العرف العراقي، وسجل الدفعات.
+            </p>
+          </div>
+        ) : (
+          <div className="flex flex-wrap gap-1.5">
+            {[
+              { id: 'pnl', label: 'الأرباح والخسائر والصندوق' },
+              { id: 'receivables', label: `الأقساط والذمم (${openInvoicesCount})` },
+              { id: 'reports', label: 'التقارير الدورية' },
+              { id: 'invoices', label: `الفواتير (${invoices.length})` },
+              { id: 'suppliers', label: `الموردون والمشتريات (${suppliers.length})` },
+              { id: 'expenses', label: `المصروفات (${expenses.length})` },
+            ].map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setSub(t.id as typeof sub)}
+                className={`rounded-lg px-3.5 py-2 text-xs font-medium transition ${
+                  sub === t.id
+                    ? 'bg-[#18181B] text-white shadow-xs'
+                    : 'border border-[#E4E4E7] bg-[#FAFAFA] text-[#3F3F46] hover:bg-[#F4F4F5]'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-1.5">
           <button
@@ -620,14 +746,24 @@ export function AdminAccountingTab({
                 <tbody className="divide-y divide-[#F4F4F5]">
                   {filteredReceivables.map((inv) => {
                     const pct = inv.finalTotal > 0 ? Math.min(100, Math.round((inv.paidAmount / inv.finalTotal) * 100)) : 100;
-                    const installmentEst = inv.remainingAmount > 0 ? Math.ceil(inv.remainingAmount / planMonths) : 0;
+                    const invCount = Math.max(1, Number(inv.installmentCount || planMonths));
+                    const installmentEst = inv.remainingAmount > 0 ? (inv.monthlyInstallment && inv.monthlyInstallment > 0 ? inv.monthlyInstallment : Math.ceil(inv.remainingAmount / invCount)) : 0;
+                    const isGuarantorOpen = guarantorInvId === inv.id;
                     return (
                       <React.Fragment key={inv.id}>
                         <tr className="hover:bg-[#FAFAFA]">
-                          <td className="px-4 py-3 font-mono font-semibold text-[#09090B]" dir="ltr">{inv.invoiceNumber}</td>
+                          <td className="px-4 py-3">
+                            <span className="font-mono font-semibold text-[#09090B]" dir="ltr">{inv.invoiceNumber}</span>
+                            {inv.firstDueDate && (
+                              <p className="mt-0.5 text-[10px] text-amber-700">أول قسط: <span className="font-mono" dir="ltr">{inv.firstDueDate}</span></p>
+                            )}
+                          </td>
                           <td className="px-4 py-3">
                             <p className="font-medium text-[#09090B]">{inv.customerName}</p>
                             <p className="font-mono text-[10px] text-[#71717A]" dir="ltr">{inv.customerPhone || '—'}</p>
+                            {inv.guarantorName && (
+                              <p className="mt-0.5 text-[10px] text-emerald-700">الكفيل: {inv.guarantorName}</p>
+                            )}
                           </td>
                           <td className="px-4 py-3 font-mono tabular-nums">{formatCurrencyAmount(inv.finalTotal, settings.currency)}</td>
                           <td className="px-4 py-3 font-mono font-semibold tabular-nums text-emerald-700">{formatCurrencyAmount(inv.paidAmount, settings.currency)}</td>
@@ -641,7 +777,16 @@ export function AdminAccountingTab({
                             </div>
                           </td>
                           <td className="px-4 py-3 font-mono tabular-nums text-[#52525B]">
-                            {installmentEst > 0 ? formatCurrencyAmount(installmentEst, settings.currency) : 'مسددة'}
+                            {installmentEst > 0 ? (
+                              <div>
+                                <p className="font-semibold text-[#09090B]">{formatCurrencyAmount(installmentEst, settings.currency)}</p>
+                                <p className="text-[10px] text-[#71717A]">
+                                  {inv.installmentCount ? `${inv.installmentCount} دفعة / ${inv.installmentMonths || inv.installmentCount} شهر` : `تقديري (${planMonths})`}
+                                </p>
+                              </div>
+                            ) : (
+                              'مسددة'
+                            )}
                           </td>
                           <td className="px-4 py-3">
                             <div className="flex flex-wrap gap-1.5">
@@ -651,6 +796,7 @@ export function AdminAccountingTab({
                                   onClick={() => {
                                     setSettleInvId(settleInvId === inv.id ? null : inv.id);
                                     setSettleInvAmount(installmentEst > 0 ? installmentEst : inv.remainingAmount);
+                                    setSettleInvNote('');
                                   }}
                                   className="rounded-lg bg-[#18181B] px-3 py-1 text-[11px] font-medium text-white hover:bg-[#27272A]"
                                 >
@@ -659,11 +805,22 @@ export function AdminAccountingTab({
                               )}
                               <button
                                 type="button"
+                                onClick={() => openGuarantorEditor(inv)}
+                                className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium ${
+                                  isGuarantorOpen
+                                    ? 'border-[#18181B] bg-[#18181B] text-white'
+                                    : 'border-[#E4E4E7] bg-white text-[#3F3F46] hover:bg-[#F4F4F5]'
+                                }`}
+                              >
+                                الكفيل والسجل
+                              </button>
+                              <button
+                                type="button"
                                 disabled={exportingPdf}
                                 onClick={async () => {
                                   setExportingPdf(true);
                                   try {
-                                    await exportInvoicePdf(inv, settings, undefined, products, pdfTemplate);
+                                    await exportInvoicePdf(enrichInvoiceForPdf(inv), settings, undefined, products, pdfTemplate);
                                   } finally {
                                     setExportingPdf(false);
                                   }
@@ -690,6 +847,13 @@ export function AdminAccountingTab({
                                   onChange={(e) => setSettleInvAmount(Math.max(0, Math.min(inv.remainingAmount, parseNumInput(e.target.value))))}
                                   className="h-8 w-36 rounded-lg border border-[#E4E4E7] bg-white px-2.5 font-mono text-xs"
                                 />
+                                <input
+                                  type="text"
+                                  placeholder="ملاحظة الدفعة (اختياري)"
+                                  value={settleInvNote}
+                                  onChange={(e) => setSettleInvNote(e.target.value)}
+                                  className="h-8 w-44 rounded-lg border border-[#E4E4E7] bg-white px-2.5 text-xs"
+                                />
                                 {[25, 50, 100].map((pctBtn) => (
                                   <button
                                     key={pctBtn}
@@ -712,9 +876,12 @@ export function AdminAccountingTab({
                                         currentPaid: inv.paidAmount,
                                         finalTotal: inv.finalTotal,
                                         paymentAmount: settleInvAmount,
+                                        note: settleInvNote.trim() || undefined,
+                                        existingHistory: inv.paymentHistory,
                                         actorRole,
                                       });
                                       setSettleInvId(null);
+                                      setSettleInvNote('');
                                       onNotify(`تم تسجيل دفعة بقيمة ${formatCurrencyAmount(settleInvAmount, settings.currency)} للفاتورة ${inv.invoiceNumber}.`);
                                       await onRefresh();
                                     } catch (err) {
@@ -725,6 +892,140 @@ export function AdminAccountingTab({
                                 >
                                   تأكيد التحصيل
                                 </button>
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                        {isGuarantorOpen && (
+                          <tr className="bg-[#F8F8FA]">
+                            <td colSpan={8} className="px-4 py-4">
+                              <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+                                <div className="space-y-3 rounded-xl border border-[#E4E4E7] bg-white p-4 lg:col-span-7">
+                                  <p className="text-xs font-bold text-[#09090B]">بيانات الكفيل القانوني (العرف العراقي) وخطة الأقساط</p>
+                                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                                    <input
+                                      placeholder="الاسم الثلاثي للكفيل"
+                                      value={gName}
+                                      onChange={(e) => setGName(e.target.value)}
+                                      className="h-9 rounded-lg border border-[#E4E4E7] px-2.5 text-xs"
+                                    />
+                                    <input
+                                      placeholder="رقم هاتف الكفيل"
+                                      value={gPhone}
+                                      onChange={(e) => setGPhone(e.target.value)}
+                                      dir="ltr"
+                                      className="h-9 rounded-lg border border-[#E4E4E7] px-2.5 font-mono text-xs"
+                                    />
+                                    <input
+                                      placeholder="رقم البطاقة الوطنية / الهوية"
+                                      value={gIdNumber}
+                                      onChange={(e) => setGIdNumber(e.target.value)}
+                                      dir="ltr"
+                                      className="h-9 rounded-lg border border-[#E4E4E7] px-2.5 font-mono text-xs"
+                                    />
+                                    <input
+                                      placeholder="سكن الكفيل / المنطقة"
+                                      value={gAddress}
+                                      onChange={(e) => setGAddress(e.target.value)}
+                                      className="h-9 rounded-lg border border-[#E4E4E7] px-2.5 text-xs"
+                                    />
+                                    <input
+                                      placeholder="دائرة / محل عمل الكفيل"
+                                      value={gWorkplace}
+                                      onChange={(e) => setGWorkplace(e.target.value)}
+                                      className="h-9 rounded-lg border border-[#E4E4E7] px-2.5 text-xs sm:col-span-2"
+                                    />
+                                    <div>
+                                      <label className="mb-0.5 block text-[10px] text-[#71717A]">عدد الدفعات</label>
+                                      <input
+                                        type="number"
+                                        min={1}
+                                        value={gInstallmentCount}
+                                        onChange={(e) => setGInstallmentCount(Math.max(1, parseNumInput(e.target.value)))}
+                                        className="h-9 w-full rounded-lg border border-[#E4E4E7] px-2.5 font-mono text-xs"
+                                      />
+                                    </div>
+                                    <div>
+                                      <label className="mb-0.5 block text-[10px] text-[#71717A]">المدة (أشهر)</label>
+                                      <input
+                                        type="number"
+                                        min={1}
+                                        value={gInstallmentMonths}
+                                        onChange={(e) => setGInstallmentMonths(Math.max(1, parseNumInput(e.target.value)))}
+                                        className="h-9 w-full rounded-lg border border-[#E4E4E7] px-2.5 font-mono text-xs"
+                                      />
+                                    </div>
+                                    <div>
+                                      <label className="mb-0.5 block text-[10px] text-[#71717A]">موعد أول قسط</label>
+                                      <input
+                                        type="date"
+                                        value={gFirstDueDate}
+                                        onChange={(e) => setGFirstDueDate(e.target.value)}
+                                        className="h-9 w-full rounded-lg border border-[#E4E4E7] px-2.5 font-mono text-xs"
+                                      />
+                                    </div>
+                                    <textarea
+                                      rows={2}
+                                      placeholder="ملاحظات الكفالة القانونية أو الكمبيالة / الصك..."
+                                      value={gNotes}
+                                      onChange={(e) => setGNotes(e.target.value)}
+                                      className="rounded-lg border border-[#E4E4E7] px-2.5 py-1.5 text-xs sm:col-span-3"
+                                    />
+                                  </div>
+                                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                                    <span className="text-[11px] text-[#71717A]">
+                                      القسط الواحد المتوقع:{' '}
+                                      <strong className="font-mono text-[#09090B]">
+                                        {formatCurrencyAmount(
+                                          gInstallmentCount > 0 ? Math.ceil(inv.remainingAmount / gInstallmentCount) : 0,
+                                          settings.currency
+                                        )}
+                                      </strong>
+                                    </span>
+                                    <div className="flex gap-2">
+                                      <button
+                                        type="button"
+                                        onClick={() => setGuarantorInvId(null)}
+                                        className="rounded-lg border border-[#E4E4E7] px-3 py-1.5 text-xs"
+                                      >
+                                        إغلاق
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={gSaving}
+                                        onClick={() => void handleSaveGuarantorDetails(inv)}
+                                        className="rounded-lg bg-[#18181B] px-4 py-1.5 text-xs font-medium text-white hover:bg-[#27272A] disabled:opacity-50"
+                                      >
+                                        {gSaving ? 'جارٍ الحفظ...' : 'حفظ بيانات الكفيل'}
+                                      </button>
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <div className="space-y-2 rounded-xl border border-[#E4E4E7] bg-white p-4 lg:col-span-5">
+                                  <p className="text-xs font-bold text-[#09090B]">سجل الدفعات والتحصيلات</p>
+                                  {inv.paymentHistory && inv.paymentHistory.length > 0 ? (
+                                    <ul className="max-h-52 space-y-1.5 overflow-y-auto text-[11px]">
+                                      {inv.paymentHistory.map((h, idx) => (
+                                        <li key={idx} className="flex items-center justify-between gap-2 rounded-lg border border-[#F4F4F5] bg-[#FAFAFA] px-3 py-2">
+                                          <div>
+                                            <p className="font-medium text-[#09090B]">{h.note || 'دفعة قسط'}</p>
+                                            <p className="font-mono text-[10px] text-[#71717A]" dir="ltr">{h.date}</p>
+                                          </div>
+                                          <span className="font-mono font-bold text-emerald-700" dir="ltr">
+                                            {formatCurrencyAmount(h.amount, settings.currency)}
+                                          </span>
+                                        </li>
+                                      ))}
+                                    </ul>
+                                  ) : (
+                                    <p className="py-4 text-center text-[11px] text-[#71717A]">
+                                      {inv.paidAmount > 0
+                                        ? `تم تحصيل ${formatCurrencyAmount(inv.paidAmount, settings.currency)} مسبقاً.`
+                                        : 'لا توجد دفعات مسجلة حتى الآن.'}
+                                    </p>
+                                  )}
+                                </div>
                               </div>
                             </td>
                           </tr>
@@ -1325,7 +1626,7 @@ export function AdminAccountingTab({
                       onClick={async () => {
                         setExportingPdf(true);
                         try {
-                          await exportInvoicePdf(previewInvoice, settings, undefined, products, pdfTemplate);
+                          await exportInvoicePdf(enrichInvoiceForPdf(previewInvoice), settings, undefined, products, pdfTemplate);
                         } finally {
                           setExportingPdf(false);
                         }
@@ -1379,7 +1680,7 @@ export function AdminAccountingTab({
                             onClick={async () => {
                               setExportingPdf(true);
                               try {
-                                await exportInvoicePdf(inv, settings, undefined, products, pdfTemplate);
+                                await exportInvoicePdf(enrichInvoiceForPdf(inv), settings, undefined, products, pdfTemplate);
                               } finally {
                                 setExportingPdf(false);
                               }
@@ -1429,6 +1730,7 @@ export function AdminAccountingTab({
                                     currentPaid: inv.paidAmount,
                                     finalTotal: inv.finalTotal,
                                     paymentAmount: settleInvAmount,
+                                    existingHistory: inv.paymentHistory,
                                     actorRole,
                                   });
                                   setSettleInvId(null);
@@ -1470,7 +1772,7 @@ export function AdminAccountingTab({
             </form>
 
             <form onSubmit={handleAddPurchase} className="space-y-3 rounded-xl border border-[#E4E4E7] bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
-              <h3 className="text-sm font-semibold text-[#09090B]">تسجيل عملية شراء (تُضاف تلقائياً للمخزون)</h3>
+              <h3 className="text-sm font-semibold text-[#09090B]">تسجيل عملية شراء (تُضاف تلقائياً للمخزن)</h3>
               <select value={purSupId || suppliers[0]?.id || ''} onChange={(e) => setPurSupId(e.target.value)} className="w-full rounded-lg border border-[#E4E4E7] bg-white px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none">
                 {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
               </select>
@@ -1479,7 +1781,7 @@ export function AdminAccountingTab({
               </select>
               <select value={purWhId || warehouses[0]?.id || 'main_warehouse'} onChange={(e) => setPurWhId(e.target.value)} className="w-full rounded-lg border border-[#E4E4E7] bg-white px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none">
                 {warehouses.length === 0 ? (
-                  <option value="main_warehouse">المستودع الرئيسي</option>
+                  <option value="main_warehouse">المخزن الرئيسي</option>
                 ) : (
                   warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)
                 )}
@@ -1491,7 +1793,7 @@ export function AdminAccountingTab({
                 <input type="number" min={0} placeholder="المدفوع (اتركه للآجل)" value={numInputValue(purPaid)} onChange={(e) => setPurPaid(parseNumInput(e.target.value))} className="rounded-lg border border-[#E4E4E7] px-3 py-2 font-mono text-sm focus:border-[#18181B] focus:outline-none" />
               </div>
               <button type="submit" disabled={suppliers.length === 0 || products.length === 0} className="w-full rounded-lg border border-[#18181B] py-2 text-sm font-medium text-[#18181B] hover:bg-[#18181B] hover:text-white disabled:opacity-40">
-                تسجيل الشراء وإدخال المخزون
+                تسجيل الشراء وإدخال المخزن
               </button>
             </form>
           </div>
@@ -1595,7 +1897,41 @@ export function AdminAccountingTab({
             <select value={expCat} onChange={(e) => setExpCat(e.target.value as ExpenseCategory)} className="w-full rounded-lg border border-[#E4E4E7] bg-white px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none">
               {Object.entries(EXPENSE_CATEGORY_LABELS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
             </select>
-            <input required placeholder="بيان المصروف" value={expTitle} onChange={(e) => setExpTitle(e.target.value)} className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none" />
+            {expCat === 'salaries' && (
+              <div className="space-y-2 rounded-lg border border-[#E4E4E7] bg-[#FAFAFA] p-3">
+                <input
+                  required
+                  placeholder="اسم الموظف"
+                  value={expEmployeeName}
+                  onChange={(e) => setExpEmployeeName(e.target.value)}
+                  className="w-full rounded-lg border border-[#E4E4E7] bg-white px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none"
+                />
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-medium text-[#3F3F46]">حالة الراتب:</span>
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setExpIsPaid(true)}
+                      className={`rounded-lg px-3 py-1 font-medium transition ${
+                        expIsPaid ? 'bg-emerald-700 text-white' : 'border border-[#E4E4E7] bg-white text-[#52525B]'
+                      }`}
+                    >
+                      مسدد
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setExpIsPaid(false)}
+                      className={`rounded-lg px-3 py-1 font-medium transition ${
+                        !expIsPaid ? 'bg-rose-700 text-white' : 'border border-[#E4E4E7] bg-white text-[#52525B]'
+                      }`}
+                    >
+                      غير مسدد
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+            <input required placeholder={expCat === 'salaries' ? 'بيان الراتب (مثال: راتب شهر كانون)' : 'بيان المصروف'} value={expTitle} onChange={(e) => setExpTitle(e.target.value)} className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none" />
             <input required type="number" min={0} placeholder="المبلغ (IQD)" value={numInputValue(expAmount)} onChange={(e) => setExpAmount(parseNumInput(e.target.value))} className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 font-mono text-sm focus:border-[#18181B] focus:outline-none" />
             <textarea rows={2} placeholder="ملاحظة" value={expNote} onChange={(e) => setExpNote(e.target.value)} className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm focus:border-[#18181B] focus:outline-none" />
             <button type="submit" className="w-full rounded-lg bg-[#18181B] py-2 text-sm font-medium text-white hover:bg-[#27272A]">حفظ المصروف</button>
@@ -1618,16 +1954,16 @@ export function AdminAccountingTab({
                         columns: [
                           { headerAr: 'التاريخ', headerEn: 'Date', align: 'center' },
                           { headerAr: 'الفئة', headerEn: 'Category', align: 'center' },
-                          { headerAr: 'البيان', headerEn: 'Title', align: 'right' },
+                          { headerAr: 'البيان / الموظف', headerEn: 'Title / Employee', align: 'right' },
+                          { headerAr: 'الحالة', headerEn: 'Status', align: 'center' },
                           { headerAr: 'المبلغ', headerEn: 'Amount', align: 'left' },
-                          { headerAr: 'ملاحظة', headerEn: 'Note', align: 'right' },
                         ],
                         rows: expenses.map((e) => [
                           formatDateTime(e.createdAt),
                           EXPENSE_CATEGORY_LABELS[e.category],
-                          e.title,
+                          `${e.title}${e.employeeName ? ` — ${e.employeeName}` : ''}`,
+                          e.isPaid === false ? 'غير مسدد' : 'مسدد',
                           formatCurrencyAmount(e.amount, settings.currency),
-                          e.note || '—',
                         ]),
                         summaryCards: [
                           { labelAr: 'إجمالي المصروفات', labelEn: 'Total Expenses', value: formatCurrencyAmount(pnl.totalExpenses, settings.currency), accent: true },
@@ -1648,11 +1984,13 @@ export function AdminAccountingTab({
                   onClick={() =>
                     exportToCsv(
                       'expenses-report.csv',
-                      ['التاريخ', 'الفئة', 'البيان', 'المبلغ', 'ملاحظة'],
+                      ['التاريخ', 'الفئة', 'البيان', 'الموظف', 'حالة الدفع', 'المبلغ', 'ملاحظة'],
                       expenses.map((e) => [
                         formatDateTime(e.createdAt),
                         EXPENSE_CATEGORY_LABELS[e.category],
                         e.title,
+                        e.employeeName || '',
+                        e.isPaid === false ? 'غير مسدد' : 'مسدد',
                         e.amount,
                         e.note || '',
                       ])
@@ -1670,22 +2008,44 @@ export function AdminAccountingTab({
                 <tr>
                   <th className="p-3 font-medium">التاريخ</th>
                   <th className="p-3 font-medium">الفئة</th>
-                  <th className="p-3 font-medium">البيان</th>
+                  <th className="p-3 font-medium">البيان / الموظف</th>
+                  <th className="p-3 font-medium">الحالة</th>
                   <th className="p-3 font-medium">المبلغ</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#F4F4F5]">
-                {expenses.map((e) => (
-                  <tr key={e.id} className="hover:bg-[#FAFAFA]">
-                    <td className="p-3 font-mono text-[11px] whitespace-nowrap text-[#71717A]">{formatDate(e.createdAt)}</td>
-                    <td className="p-3">{EXPENSE_CATEGORY_LABELS[e.category]}</td>
-                    <td className="p-3 font-medium text-[#09090B]">
-                      {e.title}
-                      {e.note && <p className="text-[11px] font-normal text-[#71717A]">{e.note}</p>}
-                    </td>
-                    <td className="p-3 font-mono tabular-nums">{formatIQD(e.amount)}</td>
-                  </tr>
-                ))}
+                {expenses.map((e) => {
+                  const isPaid = e.isPaid !== false;
+                  return (
+                    <tr key={e.id} className="hover:bg-[#FAFAFA]">
+                      <td className="p-3 font-mono text-[11px] whitespace-nowrap text-[#71717A]">{formatDate(e.createdAt)}</td>
+                      <td className="p-3">{EXPENSE_CATEGORY_LABELS[e.category]}</td>
+                      <td className="p-3 font-medium text-[#09090B]">
+                        {e.title}
+                        {e.employeeName && (
+                          <p className="text-[11px] font-semibold text-[#3F3F46]">الموظف: {e.employeeName}</p>
+                        )}
+                        {e.note && <p className="text-[11px] font-normal text-[#71717A]">{e.note}</p>}
+                      </td>
+                      <td className="p-3">
+                        <button
+                          type="button"
+                          disabled={togglingExpId === e.id}
+                          onClick={() => void handleToggleExpensePaid(e)}
+                          title="اضغط لتبديل حالة الدفع"
+                          className={`rounded-md px-2.5 py-1 text-[10px] font-semibold transition disabled:opacity-50 ${
+                            isPaid
+                              ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                              : 'bg-rose-50 text-rose-700 hover:bg-rose-100'
+                          }`}
+                        >
+                          {isPaid ? 'مسدد' : 'غير مسدد'}
+                        </button>
+                      </td>
+                      <td className="p-3 font-mono tabular-nums">{formatIQD(e.amount)}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
             </div>

@@ -1,6 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { deleteApp, initializeApp } from 'firebase/app';
+import { createUserWithEmailAndPassword, getAuth, signOut as fbSignOut, updateProfile } from 'firebase/auth';
 import { deleteDoc, doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
-import { Edit3, QrCode, Search, Trash2, ChevronDown, ChevronUp } from 'lucide-react';
+import { Copy, Edit3, KeyRound, QrCode, Search, Trash2, ChevronDown, ChevronUp } from 'lucide-react';
+import firebaseConfig from '../../../firebase-applet-config.json';
 import { db, writeAuditLog } from '../../firebase';
 import {
   rebuildAllCaches,
@@ -10,11 +13,13 @@ import type {
   AdPlacement,
   AdvertisementRecord,
   AuditLogRecord,
+  BranchCustomLink,
   BranchPricingRecord,
   BranchRecord,
   CustomerRecord,
   DiscountRecord,
   OrderRecord,
+  ProductPricingRecord,
   ProductRecord,
   SystemSettingsRecord,
 } from '../../types/commerce';
@@ -22,7 +27,6 @@ import {
   buildAppUrl,
   formatDateTime,
   formatIQD,
-  IRAQI_GOVERNORATES,
   numInputValue,
   ORDER_STATUS_LABELS,
   parseNumInput,
@@ -33,13 +37,14 @@ import {
 import { BranchQrCard } from '../common/CodeWidgets';
 import { SafeImage } from '../common/SafeImage';
 import { BranchPricingEditor } from '../common/BranchPricingEditor';
-import type { BranchCustomLink } from '../../types/commerce';
+import { GovernorateDeliveryEditor } from '../common/GovernorateDeliveryEditor';
 
 interface Props {
   activeSection: 'branches' | 'customers' | 'ads' | 'audit' | 'settings';
   settings: SystemSettingsRecord;
   branches: BranchRecord[];
   products: ProductRecord[];
+  mainPricingMap?: Record<string, ProductPricingRecord>;
   branchPricingMap: Record<string, BranchPricingRecord>;
   orders: OrderRecord[];
   branchVisits: Record<string, number>;
@@ -77,6 +82,7 @@ export function AdminOperationsTab({
   settings,
   branches,
   products,
+  mainPricingMap,
   branchPricingMap,
   orders,
   branchVisits,
@@ -119,12 +125,20 @@ export function AdminOperationsTab({
   const [bExchangePolicy, setBExchangePolicy] = useState('');
   const [bReturnPolicy, setBReturnPolicy] = useState('');
 
-  // Customer create / edit notes / expand orders
-  const [cName, setCName] = useState('');
-  const [cPhone, setCPhone] = useState('');
-  const [cGov, setCGov] = useState<string>(IRAQI_GOVERNORATES[0]);
-  const [cAddr, setCAddr] = useState('');
-  const [cNotes, setCNotes] = useState('');
+  // Branch user account creation (authorized main_admin / root_owner)
+  const [buBranchId, setBuBranchId] = useState('');
+  const [buName, setBuName] = useState('');
+  const [buEmail, setBuEmail] = useState('');
+  const [buPassword, setBuPassword] = useState('');
+  const [buBusy, setBuBusy] = useState(false);
+  const [buError, setBuError] = useState('');
+  const [createdBranchCreds, setCreatedBranchCreds] = useState<{
+    branchId: string;
+    email: string;
+    password: string;
+  } | null>(null);
+
+  // Customer notes / expand orders (list is automatically derived from all orders)
   const [expandedCustomerId, setExpandedCustomerId] = useState<string | null>(null);
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
 
@@ -202,17 +216,61 @@ export function AdminOperationsTab({
     }
   };
 
+  // Auto-derive customers from ALL orders (pending, accepted, cancelled, rejected, delivered) + existing notes
+  const derivedCustomers = useMemo<CustomerRecord[]>(() => {
+    const byPhone = new Map<string, CustomerRecord>();
+
+    for (const c of customers) {
+      const digits = (c.phone || '').replace(/\D/g, '');
+      const key = digits.length >= 6 ? digits : c.id;
+      byPhone.set(key, {
+        ...c,
+        totalOrders: 0,
+        totalSpent: 0,
+      });
+    }
+
+    for (const o of orders) {
+      const digits = (o.phone || '').replace(/\D/g, '');
+      const key = digits.length >= 6 ? digits : `ord_${o.id}`;
+      const existing = byPhone.get(key);
+      const isCountedSpend = o.status !== 'rejected' && o.status !== 'cancelled';
+      if (existing) {
+        existing.totalOrders += 1;
+        if (isCountedSpend) existing.totalSpent += Number(o.finalTotal || 0);
+        if (!existing.name && o.customerName) existing.name = o.customerName;
+        if (!existing.governorate && o.governorate) existing.governorate = o.governorate;
+        if (!existing.address && o.address) existing.address = o.address;
+      } else {
+        byPhone.set(key, {
+          id: digits.length >= 6 ? `cust_${digits}` : `cust_${o.id}`,
+          customerCode: digits.length >= 6 ? `C-${digits.slice(-6)}` : o.orderNumber.slice(-6),
+          name: o.customerName || 'عميل',
+          phone: o.phone || '—',
+          governorate: o.governorate || '—',
+          address: [o.district, o.area, o.address].filter(Boolean).join(' - '),
+          mapLocation: o.mapLocation || '',
+          totalOrders: 1,
+          totalSpent: isCountedSpend ? Number(o.finalTotal || 0) : 0,
+          notes: '',
+        });
+      }
+    }
+
+    return Array.from(byPhone.values()).sort((a, b) => b.totalOrders - a.totalOrders);
+  }, [customers, orders]);
+
   const filteredCustomers = useMemo(() => {
     const q = custSearch.trim().toLowerCase();
-    if (!q) return customers;
-    return customers.filter(
+    if (!q) return derivedCustomers;
+    return derivedCustomers.filter(
       (c) =>
         c.name.toLowerCase().includes(q) ||
         c.phone.toLowerCase().includes(q) ||
         c.governorate.toLowerCase().includes(q) ||
         (c.customerCode || '').toLowerCase().includes(q)
     );
-  }, [customers, custSearch]);
+  }, [derivedCustomers, custSearch]);
 
   const filteredAuditLogs = useMemo(() => {
     const q = auditSearch.trim().toLowerCase();
@@ -309,8 +367,8 @@ export function AdminOperationsTab({
         });
         onNotify(`تم تحديث بيانات ${brandingFields.displayLabel} /branch/${editingBranchSlug}`);
       } else {
-        if (actorRole !== 'root_owner') {
-          onNotify('إنشاء الفروع الجديدة وتحديد عددها وحساباتها من صلاحية المبرمج فقط.');
+        if (!canManageBranches) {
+          onNotify('ليس لديك صلاحية إنشاء الفروع. راجع المبرمج الأعلى.');
           return;
         }
         const maxAllowed = Math.max(1, Number(settings.maxBranches ?? 20));
@@ -416,50 +474,95 @@ export function AdminOperationsTab({
     await onRefresh();
   };
 
-  const handleAddCustomer = async (e: React.FormEvent) => {
+  const handleCreateBranchAccount = async (e: React.FormEvent) => {
     e.preventDefault();
-    const digits = cPhone.replace(/\D/g, '');
-    if (digits.length < 6) {
-      onNotify('يرجى إدخال رقم هاتف صحيح للعميل.');
+    setBuError('');
+    if (!canManageBranches) {
+      setBuError('ليس لديك صلاحية إنشاء حسابات الفروع.');
       return;
     }
-    const id = `cust_${digits}`;
+    const targetBranch = buBranchId || branches[0]?.slug || '';
+    const cleanEmail = buEmail.trim().toLowerCase();
+    const cleanName = buName.trim() || `مدير فرع ${targetBranch}`;
+    const cleanPass = buPassword.trim();
+    if (!targetBranch) {
+      setBuError('يرجى اختيار الفرع أولاً.');
+      return;
+    }
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setBuError('أدخل بريداً إلكترونياً / اسم مستخدم صحيحاً بصيغة email.');
+      return;
+    }
+    if (cleanPass.length < 6) {
+      setBuError('كلمة المرور يجب أن لا تقل عن 6 أحرف أو أرقام.');
+      return;
+    }
+    setBuBusy(true);
+    const tempAppName = `branch-creator-${Date.now()}`;
+    const secondaryApp = initializeApp(firebaseConfig, tempAppName);
+    const secondaryAuth = getAuth(secondaryApp);
     try {
-      await setDoc(doc(db, 'customers', id), {
-        customerCode: `C-${digits.slice(-6)}`,
-        name: cName.trim(),
-        phone: cPhone.trim(),
-        governorate: cGov,
-        address: cAddr.trim(),
-        mapLocation: '',
-        totalOrders: 0,
-        totalSpent: 0,
-        notes: cNotes.trim(),
+      const cred = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, cleanPass);
+      await updateProfile(cred.user, { displayName: cleanName }).catch(() => {});
+      const newUid = cred.user.uid;
+      await setDoc(doc(db, 'branchUsers', newUid), {
+        uid: newUid,
+        email: cleanEmail,
+        displayName: cleanName,
+        branchId: targetBranch,
+        isActive: true,
         createdAt: serverTimestamp(),
       });
       await writeAuditLog({
         actorRole,
-        action: 'create_customer',
-        targetCollection: 'customers',
-        targetId: id,
-        summary: `إضافة عميل يدوياً: ${cName}`,
+        action: 'create_branch_user',
+        targetCollection: 'branchUsers',
+        targetId: newUid,
+        summary: `إنشاء حساب مدير فرع (${targetBranch}): ${cleanEmail}`,
       });
-      setCName('');
-      setCPhone('');
-      setCAddr('');
-      setCNotes('');
-      onNotify('تم حفظ بيانات العميل بنجاح.');
-      await onRefresh();
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'فشل إضافة العميل.');
+      setCreatedBranchCreds({ branchId: targetBranch, email: cleanEmail, password: cleanPass });
+      setBuEmail('');
+      setBuName('');
+      setBuPassword('');
+      onNotify(`تم إنشاء حساب الفرع (${cleanEmail}) وربطه بالفرع /branch/${targetBranch}.`);
+    } catch (err: unknown) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (code === 'auth/operation-not-allowed' || code.includes('PASSWORD_LOGIN_DISABLED')) {
+        setBuError(
+          'تسجيل الدخول بالبريد وكلمة المرور غير مفعّل حالياً في Firebase Authentication. فعّله من لوحة Firebase أولاً.'
+        );
+      } else if (code === 'auth/email-already-in-use') {
+        setBuError('هذا البريد الإلكتروني مستخدم مسبقاً. اختر بريداً آخر.');
+      } else {
+        setBuError(err instanceof Error ? err.message : 'تعذر إنشاء حساب الفرع.');
+      }
+    } finally {
+      await fbSignOut(secondaryAuth).catch(() => {});
+      await deleteApp(secondaryApp).catch(() => {});
+      setBuBusy(false);
     }
   };
 
   const handleSaveCustomerNote = async (c: CustomerRecord) => {
     const nextNote = noteDrafts[c.id] ?? c.notes ?? '';
-    await updateDoc(doc(db, 'customers', c.id), {
-      notes: nextNote.trim(),
-    });
+    await setDoc(
+      doc(db, 'customers', c.id),
+      {
+        customerCode: c.customerCode || c.id.replace('cust_', 'C-').slice(0, 12),
+        name: c.name,
+        phone: c.phone,
+        governorate: c.governorate || '—',
+        address: c.address || '',
+        mapLocation: c.mapLocation || '',
+        totalOrders: c.totalOrders || 0,
+        totalSpent: c.totalSpent || 0,
+        notes: nextNote.trim(),
+      },
+      { merge: true }
+    );
     await writeAuditLog({
       actorRole,
       action: 'update_customer_notes',
@@ -575,8 +678,16 @@ export function AdminOperationsTab({
     e.preventDefault();
 
     // Main store settings are strictly root_owner only; main_admin can ONLY update the 7 allowed keys
+    const cleanGovFees: Record<string, number> = {};
+    for (const [k, v] of Object.entries(sDraft.deliveryFeesByGovernorate || {})) {
+      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+        cleanGovFees[k] = Math.round(v);
+      }
+    }
+
     const allowedManagerPayload: Record<string, unknown> = {
       deliveryFee: Math.max(0, Number(sDraft.deliveryFee) || 0),
+      deliveryFeesByGovernorate: cleanGovFees,
       lowStockThreshold: Math.max(0, Math.round(Number(sDraft.lowStockThreshold) || 0)),
       invoiceFooterNote: (sDraft.invoiceFooterNote || '').trim().slice(0, 400),
       description: (sDraft.description || '').trim(),
@@ -597,7 +708,7 @@ export function AdminOperationsTab({
           targetId: 'global',
           summary: 'تحديث إعدادات التوصيل والفواتير والمخزون والسياسات',
         });
-        onNotify('تم حفظ إعدادات التوصيل والفواتير والمخزون والسياسات وتطبيقها فوراً.');
+        onNotify('تم حفظ إعدادات التوصيل والفواتير والمخزن والسياسات وتطبيقها فوراً.');
         await onRefresh();
       } catch (err) {
         onNotify(err instanceof Error ? err.message : 'فشل حفظ الإعدادات.');
@@ -618,6 +729,14 @@ export function AdminOperationsTab({
     const cleanMap = sanitizeImageUrl(sDraft.mapUrl);
     const cleanIg = sanitizeImageUrl(sDraft.instagramUrl);
     const cleanFb = sanitizeImageUrl(sDraft.facebookUrl);
+    const cleanTiktok = sanitizeImageUrl(sDraft.tiktokUrl);
+    const cleanYoutube = sanitizeImageUrl(sDraft.youtubeUrl);
+    const cleanTelegram = sanitizeImageUrl(sDraft.telegramUrl);
+    const cleanSnapchat = sanitizeImageUrl(sDraft.snapchatUrl);
+    const cleanCustomLinks = (sDraft.customLinks || [])
+      .map((lnk) => ({ label: lnk.label.trim().slice(0, 60), url: sanitizeImageUrl(lnk.url) }))
+      .filter((lnk) => lnk.label && lnk.url)
+      .slice(0, 8);
 
     const payload: Record<string, unknown> = {
       storeName: sDraft.storeName.trim() || 'قصر السيراميك',
@@ -631,6 +750,11 @@ export function AdminOperationsTab({
       mapUrl: cleanMap,
       instagramUrl: cleanIg,
       facebookUrl: cleanFb,
+      tiktokUrl: cleanTiktok,
+      youtubeUrl: cleanYoutube,
+      telegramUrl: cleanTelegram,
+      snapchatUrl: cleanSnapchat,
+      customLinks: cleanCustomLinks,
       currency: (sDraft.currency || 'IQD').trim().slice(0, 10),
       heroTitle: (sDraft.heroTitle || '').trim().slice(0, 160),
       heroSubtitle: (sDraft.heroSubtitle || '').trim().slice(0, 320),
@@ -662,18 +786,40 @@ export function AdminOperationsTab({
   };
 
   if (activeSection === 'branches') {
+    const portalUrl = buildAppUrl('/branch-portal');
     return (
       <div className="space-y-6">
-        {actorRole !== 'root_owner' && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border border-[#E4E4E7] bg-[#FAFAFA] px-4 py-3 text-xs text-[#4A4741]">
-            <span>
-              عدد الفروع المسموح به: <strong className="font-mono">{branches.length} / {Math.max(1, Number(settings.maxBranches ?? 20))}</strong>
-            </span>
-            <span className="text-[#71717A]">إنشاء أو حذف الفروع وإدارة حساباتها من صلاحية المبرمج فقط.</span>
+        {/* Branch Portal Access & Copy Link Card */}
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E4E4E7] bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+          <div className="space-y-0.5 text-xs">
+            <p className="font-semibold text-[#09090B]">
+              بوابة دخول أصحاب الفروع (إدارة الأسعار والطلبات الخاصة بكل فرع)
+            </p>
+            <p className="text-[#71717A]">
+              العدد المسموح به:{' '}
+              <strong className="font-mono text-[#09090B]">
+                {branches.length} / {Math.max(1, Number(settings.maxBranches ?? 20))}
+              </strong>{' '}
+              — يشارك صاحب الفرع الرابط التالي لتسجيل الدخول بالبريد وكلمة المرور:
+            </p>
+            <p className="font-mono text-[11px] font-medium text-[#18181B]" dir="ltr">
+              {portalUrl}
+            </p>
           </div>
-        )}
+          <button
+            type="button"
+            onClick={() => {
+              void navigator.clipboard?.writeText(portalUrl);
+              onNotify('تم نسخ رابط بوابة أصحاب الفروع.');
+            }}
+            className="flex shrink-0 items-center gap-1.5 rounded-lg bg-[#18181B] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#27272A]"
+          >
+            <Copy className="h-3.5 w-3.5" />
+            نسخ رابط بوابة الفروع
+          </button>
+        </div>
 
-        {canManageBranches && (actorRole === 'root_owner' || Boolean(editingBranchSlug)) && (
+        {canManageBranches && (
           <form onSubmit={handleSaveBranch} className="space-y-3 border border-[#E4E4E7] bg-white p-5">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold">
@@ -820,6 +966,87 @@ export function AdminOperationsTab({
                 {editingBranchSlug ? 'حفظ التعديلات' : 'إضافة واجهة مبيعات'}
               </button>
             </div>
+          </form>
+        )}
+
+        {canManageBranches && branches.length > 0 && (
+          <form onSubmit={handleCreateBranchAccount} className="space-y-3 rounded-xl border border-[#E4E4E7] bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+            <div className="flex items-center gap-2">
+              <KeyRound className="h-4 w-4 text-[#18181B]" />
+              <h3 className="text-sm font-semibold text-[#09090B]">
+                إنشاء حساب دخول لفرع (اسم المستخدم/البريد + كلمة المرور)
+              </h3>
+            </div>
+            <p className="text-[11px] text-[#71717A]">
+              يدخل صاحب الفرع عبر <span className="font-mono" dir="ltr">/branch-portal</span> لتعديل أسعار المنتجات المنشورة في فرعه ومتابعة طلباته فقط (ولا يمكنه النشر أو التسعير أقل من السعر الرئيسي).
+            </p>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
+              <select
+                value={buBranchId || branches[0]?.slug || ''}
+                onChange={(e) => setBuBranchId(e.target.value)}
+                className="rounded-lg border border-[#E4E4E7] bg-white px-3 py-2 text-xs"
+              >
+                {branches.map((b) => (
+                  <option key={b.slug} value={b.slug}>
+                    {b.name} (/branch/{b.slug})
+                  </option>
+                ))}
+              </select>
+              <input
+                placeholder="اسم مدير الفرع"
+                value={buName}
+                onChange={(e) => setBuName(e.target.value)}
+                className="rounded-lg border border-[#E4E4E7] px-3 py-2 text-xs"
+              />
+              <input
+                required
+                type="email"
+                placeholder="البريد الإلكتروني للدخول"
+                value={buEmail}
+                onChange={(e) => setBuEmail(e.target.value)}
+                dir="ltr"
+                className="rounded-lg border border-[#E4E4E7] px-3 py-2 text-xs"
+              />
+              <input
+                required
+                type="text"
+                minLength={6}
+                placeholder="كلمة المرور (6 أحرف على الأقل)"
+                value={buPassword}
+                onChange={(e) => setBuPassword(e.target.value)}
+                dir="ltr"
+                className="rounded-lg border border-[#E4E4E7] px-3 py-2 font-mono text-xs"
+              />
+            </div>
+            {buError && <p className="text-xs font-medium text-rose-700">{buError}</p>}
+            {createdBranchCreds && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
+                <span>
+                  تم إنشاء الحساب بنجاح للفرع <strong className="font-mono" dir="ltr">/branch/{createdBranchCreds.branchId}</strong> — البريد:{' '}
+                  <strong className="font-mono" dir="ltr">{createdBranchCreds.email}</strong> — كلمة المرور:{' '}
+                  <strong className="font-mono" dir="ltr">{createdBranchCreds.password}</strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(
+                      `رابط الدخول: ${portalUrl}\nالبريد: ${createdBranchCreds.email}\nكلمة المرور: ${createdBranchCreds.password}`
+                    );
+                    onNotify('تم نسخ بيانات دخول الفرع.');
+                  }}
+                  className="rounded border border-emerald-600 bg-white px-2.5 py-1 text-[11px] font-medium text-emerald-800"
+                >
+                  نسخ البيانات
+                </button>
+              </div>
+            )}
+            <button
+              type="submit"
+              disabled={buBusy}
+              className="rounded-lg bg-[#18181B] px-5 py-2 text-xs font-medium text-white hover:bg-[#27272A] disabled:opacity-50"
+            >
+              {buBusy ? 'جارٍ إنشاء الحساب...' : 'إنشاء حساب الفرع وربطه'}
+            </button>
           </form>
         )}
 
@@ -978,6 +1205,7 @@ export function AdminOperationsTab({
               <BranchPricingEditor
                 branch={targetBranch}
                 products={products}
+                mainPricingMap={mainPricingMap}
                 branchPricingMap={branchPricingMap}
                 currency={settings.currency}
                 actorRole={actorRole}
@@ -994,27 +1222,24 @@ export function AdminOperationsTab({
   if (activeSection === 'customers') {
     return (
       <div className="space-y-5">
-        <form onSubmit={handleAddCustomer} className="grid grid-cols-1 gap-3 border border-[#E4E4E7] bg-white p-5 md:grid-cols-6">
-          <input required placeholder="اسم العميل *" value={cName} onChange={(e) => setCName(e.target.value)} className="border border-[#E4E4E7] px-3 py-2 text-sm" />
-          <input required placeholder="رقم الهاتف *" value={cPhone} onChange={(e) => setCPhone(e.target.value)} dir="ltr" className="border border-[#E4E4E7] px-3 py-2 font-mono text-sm" />
-          <select value={cGov} onChange={(e) => setCGov(e.target.value)} className="border border-[#E4E4E7] px-3 py-2 text-sm">
-            {IRAQI_GOVERNORATES.map((g) => (
-              <option key={g} value={g}>{g}</option>
-            ))}
-          </select>
-          <input placeholder="العنوان" value={cAddr} onChange={(e) => setCAddr(e.target.value)} className="border border-[#E4E4E7] px-3 py-2 text-sm" />
-          <input placeholder="ملاحظات" value={cNotes} onChange={(e) => setCNotes(e.target.value)} className="border border-[#E4E4E7] px-3 py-2 text-sm" />
-          <button type="submit" className="bg-[#18181B] py-2 text-sm font-medium text-white">إضافة عميل</button>
-        </form>
-
-        <div className="relative max-w-md">
-          <Search className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#71717A]" />
-          <input
-            value={custSearch}
-            onChange={(e) => setCustSearch(e.target.value)}
-            placeholder="بحث برقم الهاتف، الرمز أو اسم العميل..."
-            className="w-full border border-[#E4E4E7] bg-white py-2 pl-3 pr-9 text-sm"
-          />
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E4E4E7] bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+          <div>
+            <h3 className="text-sm font-semibold text-[#09090B]">
+              سجل العملاء التلقائي ({derivedCustomers.length})
+            </h3>
+            <p className="text-[11px] text-[#71717A]">
+              يتم تجميع جميع العملاء تلقائياً من كافة الطلبات (المعلقة، المقبولة، المكتملة، المرفوضة والملغية) — يمكنك تعديل ملاحظات العميل فقط.
+            </p>
+          </div>
+          <div className="relative w-full sm:w-80">
+            <Search className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#71717A]" />
+            <input
+              value={custSearch}
+              onChange={(e) => setCustSearch(e.target.value)}
+              placeholder="بحث برقم الهاتف، الرمز أو اسم العميل..."
+              className="w-full rounded-lg border border-[#E4E4E7] bg-[#FAFAFA] py-2 pl-3 pr-9 text-xs focus:border-[#18181B] focus:bg-white focus:outline-none"
+            />
+          </div>
         </div>
 
         <div className="overflow-x-auto border border-[#E4E4E7] bg-white">
@@ -1367,7 +1592,7 @@ export function AdminOperationsTab({
           <p className="text-sm font-semibold text-[#171717]">إعدادات المتجر الرئيسية — صلاحية المبرمج فقط</p>
           <p className="mt-1">
             التحكم بالأسعار والمنتجات والطلبات والإعلانات والهوية والشعار والألوان وروابط التواصل محصور بحساب المبرمج الأعلى فقط.
-            يمكنك تعديل <strong>إعدادات التوصيل والفواتير والمخزون</strong> و<strong>الوصف والسياسات</strong> أدناه.
+            يمكنك تعديل <strong>إعدادات التوصيل والفواتير والمخزن</strong> و<strong>الوصف والسياسات</strong> أدناه.
           </p>
         </div>
       ) : (
@@ -1611,6 +1836,84 @@ export function AdminOperationsTab({
               <input value={sDraft.facebookUrl || ''} onChange={(e) => updateDraft((d) => ({ ...d, facebookUrl: e.target.value }))} dir="ltr" placeholder="https://facebook.com/..." className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm" />
             </div>
           </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium">تيك توك (TikTok)</label>
+            <input value={sDraft.tiktokUrl || ''} onChange={(e) => updateDraft((d) => ({ ...d, tiktokUrl: e.target.value }))} dir="ltr" placeholder="https://tiktok.com/@..." className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm" />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium">يوتيوب (YouTube)</label>
+            <input value={sDraft.youtubeUrl || ''} onChange={(e) => updateDraft((d) => ({ ...d, youtubeUrl: e.target.value }))} dir="ltr" placeholder="https://youtube.com/@..." className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm" />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium">تليجرام (Telegram)</label>
+            <input value={sDraft.telegramUrl || ''} onChange={(e) => updateDraft((d) => ({ ...d, telegramUrl: e.target.value }))} dir="ltr" placeholder="https://t.me/..." className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm" />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium">سناب شات (Snapchat)</label>
+            <input value={sDraft.snapchatUrl || ''} onChange={(e) => updateDraft((d) => ({ ...d, snapchatUrl: e.target.value }))} dir="ltr" placeholder="https://snapchat.com/add/..." className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm" />
+          </div>
+        </div>
+
+        {/* Custom Extra Social/Store Links */}
+        <div className="space-y-2 rounded-xl border border-[#E4E4E7] bg-[#FAFAFA] p-4">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-[#171717]">
+              روابط مخصصة إضافية للمتجر ({(sDraft.customLinks || []).length}/8)
+            </span>
+            {(sDraft.customLinks || []).length < 8 && (
+              <button
+                type="button"
+                onClick={() =>
+                  updateDraft((d) => ({
+                    ...d,
+                    customLinks: [...(d.customLinks || []), { label: '', url: '' }],
+                  }))
+                }
+                className="rounded-lg border border-[#18181B] bg-white px-2.5 py-1 text-[11px] font-medium"
+              >
+                + إضافة رابط
+              </button>
+            )}
+          </div>
+          {(sDraft.customLinks || []).map((lnk, idx) => (
+            <div key={idx} className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+              <input
+                placeholder="اسم الرابط (مثال: الكتالوج)"
+                value={lnk.label}
+                onChange={(e) =>
+                  updateDraft((d) => ({
+                    ...d,
+                    customLinks: (d.customLinks || []).map((x, i) => (i === idx ? { ...x, label: e.target.value } : x)),
+                  }))
+                }
+                className="rounded-lg border border-[#E4E4E7] bg-white px-2.5 py-1.5 text-xs sm:col-span-4"
+              />
+              <input
+                placeholder="https://..."
+                value={lnk.url}
+                onChange={(e) =>
+                  updateDraft((d) => ({
+                    ...d,
+                    customLinks: (d.customLinks || []).map((x, i) => (i === idx ? { ...x, url: e.target.value } : x)),
+                  }))
+                }
+                dir="ltr"
+                className="rounded-lg border border-[#E4E4E7] bg-white px-2.5 py-1.5 text-xs sm:col-span-7"
+              />
+              <button
+                type="button"
+                onClick={() =>
+                  updateDraft((d) => ({
+                    ...d,
+                    customLinks: (d.customLinks || []).filter((_, i) => i !== idx),
+                  }))
+                }
+                className="rounded-lg border border-red-200 bg-white px-2 py-1 text-xs text-red-700 sm:col-span-1"
+              >
+                حذف
+              </button>
+            </div>
+          ))}
         </div>
       </div>
         </>
@@ -1618,7 +1921,7 @@ export function AdminOperationsTab({
 
       {/* Delivery, Accounting, Stock Threshold & Invoices (Allowed for main_admin & root_owner) */}
       <div className="space-y-4 rounded-xl border border-[#E4E4E7] bg-white p-6 shadow-sm">
-        <h4 className="text-sm font-semibold text-[#171717]">إعدادات التوصيل والفواتير والمخزون</h4>
+        <h4 className="text-sm font-semibold text-[#171717]">إعدادات التوصيل والفواتير والمخزن</h4>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
             <label className="mb-1 block text-xs font-medium">أجور التوصيل ({sDraft.currency})</label>
@@ -1632,7 +1935,7 @@ export function AdminOperationsTab({
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-medium">تنبيه المخزون المنخفض (كارتون)</label>
+            <label className="mb-1 block text-xs font-medium">تنبيه انخفاض المخزن (كارتون)</label>
             <input
               type="number"
               min={0}
@@ -1643,6 +1946,14 @@ export function AdminOperationsTab({
             />
           </div>
         </div>
+
+        <GovernorateDeliveryEditor
+          fees={sDraft.deliveryFeesByGovernorate}
+          defaultFee={Number(sDraft.deliveryFee || 0)}
+          currency={sDraft.currency || 'IQD'}
+          theme="light"
+          onChange={(nextFees) => updateDraft((d) => ({ ...d, deliveryFeesByGovernorate: nextFees }))}
+        />
 
         <div>
           <label className="mb-1 block text-xs font-medium">ملاحظة تذييل الفاتورة المطبوعة</label>

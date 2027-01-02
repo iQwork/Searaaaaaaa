@@ -24,6 +24,11 @@ const BranchPortal = lazy(() =>
     default: m.BranchPortal,
   }))
 );
+const RoomVisualizerView = lazy(() =>
+  import('./components/store/RoomVisualizerView').then((m) => ({
+    default: m.RoomVisualizerView,
+  }))
+);
 
 function RouteLoadingFallback() {
   return (
@@ -52,20 +57,28 @@ function withBase(routePath: string): string {
 
 function RouterShell() {
   const [pathname, setPathname] = useState<string>(() => stripBase(window.location.pathname));
+  const [search, setSearch] = useState<string>(() => window.location.search || '');
 
   useEffect(() => {
-    const onPop = () => setPathname(stripBase(window.location.pathname));
+    const onPop = () => {
+      setPathname(stripBase(window.location.pathname));
+      setSearch(window.location.search || '');
+    };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
   const navigate = useCallback((nextPath: string) => {
-    const cleanNext = nextPath.startsWith('/') ? nextPath : `/${nextPath}`;
-    const targetUrl = withBase(cleanNext);
-    if (window.location.pathname !== targetUrl) {
+    const raw = nextPath.startsWith('/') ? nextPath : `/${nextPath}`;
+    const qIdx = raw.indexOf('?');
+    const pathPart = qIdx >= 0 ? raw.slice(0, qIdx) : raw;
+    const searchPart = qIdx >= 0 ? raw.slice(qIdx) : '';
+    const targetUrl = `${withBase(pathPart) || '/'}${searchPart}`;
+    if (window.location.pathname + window.location.search !== targetUrl) {
       window.history.pushState({}, '', targetUrl);
     }
-    setPathname(cleanNext);
+    setPathname(pathPart || '/');
+    setSearch(searchPart);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
@@ -98,7 +111,24 @@ function RouterShell() {
     );
   }
 
-  // 4. Standalone External QR/Barcode Product Page: /p/:productId or /product/:productId
+  // 4. Interactive 3D Room Ceramic Visualizer (/room-planner?product=...&branch=...)
+  if (normalizedPath === '/room-planner') {
+    const params = new URLSearchParams(search);
+    const initialProductId = params.get('product')?.trim() || null;
+    const branchSlug = params.get('branch')?.trim() || null;
+    return (
+      <Suspense fallback={<RouteLoadingFallback />}>
+        <RoomVisualizerView
+          key={`${initialProductId || ''}_${branchSlug || ''}`}
+          initialProductId={initialProductId}
+          branchSlug={branchSlug}
+          onNavigate={navigate}
+        />
+      </Suspense>
+    );
+  }
+
+  // 5. Standalone External QR/Barcode Product Page: /p/:productId or /product/:productId
   if (normalizedPath.startsWith('/p/') || normalizedPath.startsWith('/product/')) {
     const rawSeg = normalizedPath.startsWith('/p/')
       ? normalizedPath.slice(3)
@@ -113,13 +143,13 @@ function RouterShell() {
     }
   }
 
-  // 5. Independent Sales Storefront Link: /branch/:slug
+  // 6. Independent Sales Storefront Link: /branch/:slug
   if (normalizedPath.startsWith('/branch/')) {
     const slug = decodeURIComponent(normalizedPath.replace('/branch/', '').split('/')[0] || '').trim();
     return <StorefrontView branchSlug={slug} onNavigate={navigate} />;
   }
 
-  // 6. Main Luxury Ceramic & Porcelain Storefront
+  // 7. Main Luxury Ceramic & Porcelain Storefront
   return <StorefrontView branchSlug={null} onNavigate={navigate} />;
 }
 

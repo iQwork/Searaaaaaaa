@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   collection,
   doc,
+  getCountFromServer,
   getDoc,
   getDocs,
   limit,
@@ -10,6 +11,8 @@ import {
 } from 'firebase/firestore';
 import { ChevronDown, ChevronUp, LogOut, QrCode, Search, Tag } from 'lucide-react';
 import { db } from '../../firebase';
+import { singleFlight } from '../../services/browserComputeEngine';
+import { trackFirestoreOp } from '../../services/firestoreQuotaTracker';
 import { useAuth } from '../../contexts/AuthContext';
 import { useStore } from '../../contexts/StoreContext';
 import type {
@@ -27,7 +30,7 @@ type StatusTab = 'all' | 'pending' | 'active' | 'delivered' | 'rejected';
 
 export function BranchPortal({ onNavigate }: { onNavigate: (path: string) => void }) {
   const { user, role, branchUserProfile, signInWithEmail, logout } = useAuth();
-  const { products, settings } = useStore();
+  const { products, settings, pricingMap } = useStore();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [authError, setAuthError] = useState('');
@@ -53,25 +56,32 @@ export function BranchPortal({ onNavigate }: { onNavigate: (path: string) => voi
     setLoading(true);
     try {
       const bId = branchUserProfile.branchId;
-      const [bSnap, oSnap, vSnap, bpSnap] = await Promise.all([
-        getDoc(doc(db, 'branches', bId)),
-        getDocs(query(collection(db, 'orders'), where('branchId', '==', bId), limit(100))),
-        getDocs(query(collection(db, 'branchVisits'), where('branchId', '==', bId), limit(200))),
-        getDocs(query(collection(db, 'branchPricing'), where('branchId', '==', bId), limit(500))),
-      ]);
-      if (bSnap.exists()) {
-        setBranch({ id: bSnap.id, ...(bSnap.data() as Omit<BranchRecord, 'id'>) });
-      }
-      const list = oSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<OrderRecord, 'id'>) }));
-      list.sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0));
-      setOrders(list);
-      setVisitsCount(vSnap.size);
+      await singleFlight(`branch_portal_load_${bId}`, async () => {
+        const [bSnap, oSnap, vCount, bpSnap] = await Promise.all([
+          getDoc(doc(db, 'branches', bId)),
+          getDocs(query(collection(db, 'orders'), where('branchId', '==', bId), limit(100))),
+          getCountFromServer(query(collection(db, 'branchVisits'), where('branchId', '==', bId))),
+          getDocs(query(collection(db, 'branchPricing'), where('branchId', '==', bId), limit(500))),
+        ]);
+        trackFirestoreOp('reads', 'branches', 1);
+        trackFirestoreOp('reads', 'orders', Math.max(1, oSnap.size));
+        trackFirestoreOp('reads', 'branchVisits', 1);
+        trackFirestoreOp('reads', 'branchPricing', Math.max(1, bpSnap.size));
 
-      const bpMap: Record<string, BranchPricingRecord> = {};
-      for (const d of bpSnap.docs) {
-        bpMap[d.id] = { id: d.id, ...(d.data() as Omit<BranchPricingRecord, 'id'>) };
-      }
-      setBranchPricingMap(bpMap);
+        if (bSnap.exists()) {
+          setBranch({ id: bSnap.id, ...(bSnap.data() as Omit<BranchRecord, 'id'>) });
+        }
+        const list = oSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<OrderRecord, 'id'>) }));
+        list.sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0));
+        setOrders(list);
+        setVisitsCount(vCount.data().count);
+
+        const bpMap: Record<string, BranchPricingRecord> = {};
+        for (const d of bpSnap.docs) {
+          bpMap[d.id] = { id: d.id, ...(d.data() as Omit<BranchPricingRecord, 'id'>) };
+        }
+        setBranchPricingMap(bpMap);
+      });
     } catch (err) {
       console.error('Branch portal load failed:', err);
     } finally {
@@ -325,6 +335,7 @@ export function BranchPortal({ onNavigate }: { onNavigate: (path: string) => voi
           <BranchPricingEditor
             branch={branch}
             products={products}
+            mainPricingMap={pricingMap}
             branchPricingMap={branchPricingMap}
             currency={settings.currency}
             actorRole="branch_user"

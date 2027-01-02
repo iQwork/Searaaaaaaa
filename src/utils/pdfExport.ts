@@ -148,6 +148,13 @@ function sanitizeBarcodeText(raw: string, fallback = 'ITEM-0001'): string {
   return cleaned.length > 0 ? cleaned.slice(0, 32) : fallback;
 }
 
+function safeHttpUrl(raw?: string): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^https?:\/\//i.test(s)) return s;
+  return '';
+}
+
 function paymentMethodAr(method?: string): string {
   if (method === 'showroom_cash') return 'نقداً في المعرض';
   if (method === 'bank_transfer') return 'تحويل بنكي';
@@ -388,6 +395,24 @@ async function renderSheetsToPdf(
         Math.max(host.getBoundingClientRect().height, host.scrollHeight, 480),
       );
 
+      // Capture exact bounding boxes of any clickable PDF links (e.g. موقع التوصيل إلى صاحب الطلب)
+      const hostRect = host.getBoundingClientRect();
+      const clickableLinks: { url: string; relX: number; relY: number; relW: number; relH: number }[] = [];
+      host.querySelectorAll<HTMLElement>('[data-pdf-link]').forEach((el) => {
+        const href = el.getAttribute('data-pdf-link') || '';
+        const cleanUrl = safeHttpUrl(href);
+        if (!cleanUrl) return;
+        const r = el.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0 || measuredH <= 0) return;
+        clickableLinks.push({
+          url: cleanUrl,
+          relX: Math.max(0, (r.left - hostRect.left) / widthPx),
+          relY: Math.max(0, (r.top - hostRect.top) / measuredH),
+          relW: Math.min(1, r.width / widthPx),
+          relH: Math.min(1, r.height / measuredH),
+        });
+      });
+
       const baseOptions = {
         backgroundColor: '#ffffff',
         pixelRatio: 2,
@@ -413,22 +438,28 @@ async function renderSheetsToPdf(
 
       if (i > 0) pdf.addPage();
       // Never slice mid-row! Fit cleanly onto A4 preserving aspect ratio
+      let drawX = 0;
+      const drawY = 0;
+      let drawW = pageWidthMm;
+      let drawH = renderedHeightMm;
       if (renderedHeightMm <= pageHeightMm) {
         pdf.addImage(dataUrl, 'PNG', 0, 0, pageWidthMm, renderedHeightMm, undefined, 'FAST');
       } else {
         const scale = pageHeightMm / renderedHeightMm;
-        const fitW = Math.min(pageWidthMm, pageWidthMm * scale);
-        const offsetX = (pageWidthMm - fitW) / 2;
-        const cappedH = Math.min(pageHeightMm, (maxPagePx / widthPx) * fitW);
-        pdf.addImage(
-          dataUrl,
-          'PNG',
-          offsetX,
-          0,
-          fitW,
-          Math.min(pageHeightMm, Math.max(cappedH, pageHeightMm)),
-          undefined,
-          'FAST',
+        drawW = Math.min(pageWidthMm, pageWidthMm * scale);
+        drawX = (pageWidthMm - drawW) / 2;
+        drawH = pageHeightMm;
+        pdf.addImage(dataUrl, 'PNG', drawX, drawY, drawW, drawH, undefined, 'FAST');
+      }
+
+      // Overlay real clickable hyperlink annotations onto the generated PDF page
+      for (const lnk of clickableLinks) {
+        pdf.link(
+          drawX + lnk.relX * drawW,
+          drawY + lnk.relY * drawH,
+          lnk.relW * drawW,
+          lnk.relH * drawH,
+          { url: lnk.url },
         );
       }
     }
@@ -549,6 +580,8 @@ interface InvoiceRenderData {
   storeLogoUrl?: string;
   senderLines: string[];
   clientLines: string[];
+  mapLocationUrl?: string;
+  installmentSummaryLines?: string[];
   items: EnrichedItem[];
   subtotal: number;
   discount: number;
@@ -562,498 +595,480 @@ interface InvoiceRenderData {
   storeQrPng: string;
 }
 
+function renderLocationLinkBox(url: string | undefined, primaryColor: string, accentColor: string): string {
+  const clean = safeHttpUrl(url);
+  if (!clean) return '';
+  return `
+    <div style="margin-top:10px;border:1px solid ${accentColor};background:#F8FAFC;padding:8px 12px;">
+      <div style="font-size:10.5px;font-weight:700;color:${primaryColor};line-height:1.45;">موقع التوصيل إلى صاحب الطلب:</div>
+      <a href="${esc(clean)}" data-pdf-link="${esc(clean)}" dir="ltr" style="display:inline-block;margin-top:2px;font-family:${FONT_MONO};font-size:9.5px;color:#0F4C81;text-decoration:underline;word-break:break-all;line-height:1.45;">${esc(clean)}</a>
+    </div>
+  `;
+}
+
+function renderInstallmentSummaryBox(lines: string[] | undefined, borderColor: string, titleColor: string): string {
+  if (!lines || lines.length === 0) return '';
+  return `
+    <div style="margin-top:10px;border:1px solid ${borderColor};background:#FAF9F6;padding:8px 12px;">
+      <div style="font-size:10.5px;font-weight:700;color:${titleColor};margin-bottom:3px;line-height:1.45;">تفاصيل الأقساط والكفيل القانوني:</div>
+      <div style="font-size:9.5px;color:#334155;line-height:1.6;">
+        ${lines.map((l) => `<div>• ${esc(l)}</div>`).join('')}
+      </div>
+    </div>
+  `;
+}
+
 /* -------------------------------------------------------------------------- */
-/*  TEMPLATE 1: Classic (template_company1.py exact palette)                  */
-/*  Colors: #2E4057, #048A81, #F8F9FA, #F1F1F1, #6C757D                       */
+/*  TEMPLATE 1: Classic — Strictly 1 A4 page per invoice/order                */
 /* -------------------------------------------------------------------------- */
 function renderClassicTemplateSheets(d: InvoiceRenderData): string[] {
   const C = PALETTE.classic;
-  const chunks = chunkItems(d.items, 5, 9);
-  const totalPages = chunks.length;
+  const compact = d.items.length > 7;
+  const cellPadY = compact ? '5px' : '8px';
+  const nameSize = compact ? '10.5px' : '11.5px';
+  const showItemBarcode = d.items.length <= 5;
+  const padX = compact ? 28 : SHEET_PAD_X;
 
-  return chunks.map((slice, pageIdx) => {
-    const isFirst = pageIdx === 0;
-    const isLast = pageIdx === totalPages - 1;
-
-    const itemRows = slice.length
-      ? slice
-          .map(
-            (it, idx) => `
+  const itemRows = d.items.length
+    ? d.items
+        .map(
+          (it, idx) => `
           <tr style="background:${idx % 2 === 0 ? '#FFFFFF' : C.lighterGray};">
-            <td style="padding:10px 6px;text-align:center;vertical-align:middle;font-size:11.5px;color:#111827;border-bottom:1px solid #E2E8F0;">
-              ${ltrSpan(it.index, 'font-size:11px;font-weight:600;')}
+            <td style="padding:${cellPadY} 4px;text-align:center;vertical-align:middle;font-size:10.5px;color:#111827;border-bottom:1px solid #E2E8F0;border-left:1px solid #F1F5F9;">
+              ${ltrSpan(it.index, 'font-size:10px;font-weight:600;')}
             </td>
-            <td style="padding:10px 10px;text-align:right;vertical-align:middle;color:#111827;border-bottom:1px solid #E2E8F0;">
-              <div style="font-size:12px;font-weight:700;line-height:1.55;word-wrap:break-word;">${esc(it.name)}</div>
-              <div style="font-size:10px;color:${C.darkGray};line-height:1.5;margin-top:2px;">
-                ${it.dimensions ? `${esc(it.dimensions)} &nbsp;|&nbsp; ` : ''}SKU: ${ltrSpan(it.sku, `font-size:9.5px;color:${C.darkGray};`)}
+            <td style="padding:${cellPadY} 8px;text-align:right;vertical-align:middle;color:#111827;border-bottom:1px solid #E2E8F0;border-left:1px solid #F1F5F9;overflow-wrap:break-word;">
+              <div style="font-size:${nameSize};font-weight:700;line-height:1.45;">${esc(it.name)}</div>
+              <div style="font-size:9px;color:${C.darkGray};line-height:1.35;margin-top:1px;">
+                ${it.dimensions ? `${esc(it.dimensions)} &nbsp;|&nbsp; ` : ''}SKU: ${ltrSpan(it.sku, `font-size:8.5px;color:${C.darkGray};`)}
               </div>
               ${
-                it.barcodePng
-                  ? `<div style="margin-top:5px;">
-                       <img src="${it.barcodePng}" alt="" style="display:block;height:20px;max-width:130px;object-fit:contain;" />
-                       ${ltrBlock(it.barcodeValue, `font-size:8.5px;color:${C.darkGray};margin-top:1px;`)}
+                showItemBarcode && it.barcodePng
+                  ? `<div style="margin-top:3px;">
+                       <img src="${it.barcodePng}" alt="" style="display:block;height:16px;max-width:118px;object-fit:contain;" />
                      </div>`
                   : ''
               }
             </td>
-            <td style="padding:10px 6px;text-align:center;vertical-align:middle;font-size:11.5px;color:#111827;border-bottom:1px solid #E2E8F0;line-height:1.5;">
+            <td style="padding:${cellPadY} 4px;text-align:center;vertical-align:middle;font-size:10.5px;color:#111827;border-bottom:1px solid #E2E8F0;border-left:1px solid #F1F5F9;">
               ${esc(it.unitLabel)}
             </td>
-            <td style="padding:10px 6px;text-align:center;vertical-align:middle;font-size:11.5px;color:#111827;border-bottom:1px solid #E2E8F0;line-height:1.55;">
-              <div style="font-weight:600;">${ltrSpan(it.cartons, 'font-size:11px;font-weight:700;')} كارتون</div>
-              <div style="font-size:9.5px;color:${C.darkGray};margin-top:2px;">${ltrSpan(`${it.sqm.toFixed(2)} m²`, `font-size:9.5px;color:${C.darkGray};`)}</div>
+            <td style="padding:${cellPadY} 4px;text-align:center;vertical-align:middle;font-size:10.5px;color:#111827;border-bottom:1px solid #E2E8F0;border-left:1px solid #F1F5F9;line-height:1.4;">
+              <div style="font-weight:600;">${ltrSpan(it.cartons, 'font-size:10px;font-weight:700;')} كارتون</div>
+              <div style="font-size:8.5px;color:${C.darkGray};">${ltrSpan(`${it.sqm.toFixed(2)} m²`, `font-size:8.5px;color:${C.darkGray};`)}${it.pieces > 0 ? ` · ${it.pieces} قطعة` : ''}</div>
             </td>
-            <td style="padding:10px 8px;text-align:center;vertical-align:middle;border-bottom:1px solid #E2E8F0;">
-              ${ltrBlock(formatMoney(it.lineTotal, d.currency), 'font-size:11px;font-weight:700;color:#000000;')}
+            <td style="padding:${cellPadY} 6px;text-align:center;vertical-align:middle;border-bottom:1px solid #E2E8F0;">
+              ${ltrBlock(formatMoney(it.lineTotal, d.currency), 'font-size:10.5px;font-weight:700;color:#000000;')}
             </td>
           </tr>`,
-          )
-          .join('')
-      : `<tr><td colspan="5" style="padding:24px;text-align:center;color:${C.darkGray};font-size:12px;">لا توجد بنود مسجلة</td></tr>`;
+        )
+        .join('')
+    : `<tr><td colspan="5" style="padding:20px;text-align:center;color:${C.darkGray};font-size:12px;">لا توجد بنود مسجلة</td></tr>`;
 
-    return `
-      <div style="${RESET}width:${SHEET_W}px;background:#FFFFFF;color:#000000;font-family:${FONT_UI};">
-        <!-- Header Band (#2E4057) — NO fixed height, clean padding -->
-        <div style="background:${C.primary};padding:22px ${SHEET_PAD_X}px;">
-          <table style="width:100%;border-collapse:collapse;table-layout:fixed;">
-            <tr>
-              <td style="width:28%;vertical-align:middle;text-align:right;padding:0;">
-                ${
-                  d.docBarcodePng
-                    ? `<div style="display:inline-block;background:#FFFFFF;padding:5px 7px;border-radius:3px;">
-                         <img src="${d.docBarcodePng}" alt="" style="display:block;height:28px;max-width:136px;object-fit:contain;" />
-                       </div>`
-                    : ''
-                }
-              </td>
-              <td style="width:44%;vertical-align:middle;text-align:center;padding:0 10px;">
-                <div style="font-family:${FONT_AMIRI};font-size:32px;font-weight:700;color:#FFFFFF;line-height:1.55;">${esc(d.docTitleAr)}</div>
-                <div style="font-family:${FONT_UI};font-size:10px;color:rgba(255,255,255,0.85);direction:ltr;line-height:1.4;margin-top:2px;">${esc(d.docTitleEn)}</div>
-              </td>
-              <td style="width:28%;vertical-align:middle;text-align:left;padding:0;">
-                ${renderLogo(d.storeLogoUrl, d.storeName, true, 108, 52)}
-              </td>
-            </tr>
-          </table>
-        </div>
-
-        <div style="padding:24px ${SHEET_PAD_X}px 28px ${SHEET_PAD_X}px;">
-          ${
-            isFirst
-              ? `
-          <!-- Meta Info & QR -->
-          <table style="width:100%;border-collapse:collapse;table-layout:fixed;">
-            <tr>
-              <td style="width:50%;vertical-align:top;text-align:right;padding-left:14px;">
-                <div style="background:${C.lightGray};border:1px solid ${C.darkGray};padding:12px 14px;">
-                  <table style="width:100%;border-collapse:collapse;table-layout:fixed;font-size:11.5px;">
-                    <tr>
-                      <td style="padding:4px 0;color:${C.darkGray};width:42%;text-align:right;">رقم المستند:</td>
-                      <td style="padding:4px 0;text-align:left;width:58%;">${ltrSpan(d.docNumber, 'font-size:11px;font-weight:700;color:#000000;')}</td>
-                    </tr>
-                    <tr>
-                      <td style="padding:4px 0;color:${C.darkGray};text-align:right;">التاريخ:</td>
-                      <td style="padding:4px 0;text-align:left;">${ltrSpan(d.dateStr, 'font-size:11px;color:#000000;')}</td>
-                    </tr>
-                    <tr>
-                      <td style="padding:4px 0;color:${C.darkGray};text-align:right;">${esc(d.dueOrStatusLabel)}</td>
-                      <td style="padding:4px 0;text-align:left;font-weight:600;color:#111827;">${esc(d.dueOrStatusValue)}</td>
-                    </tr>
-                    <tr>
-                      <td style="padding:4px 0;color:${C.darkGray};text-align:right;">طريقة الدفع:</td>
-                      <td style="padding:4px 0;text-align:left;color:#111827;">${esc(d.paymentLabel)}</td>
-                    </tr>
-                  </table>
-                </div>
-              </td>
-              <td style="width:50%;vertical-align:middle;text-align:left;padding-right:14px;">
-                ${
-                  d.storeQrPng
-                    ? `<div style="display:inline-block;text-align:center;border:1px solid #CBD5E1;padding:8px;background:#FFFFFF;">
-                         <img src="${d.storeQrPng}" alt="" style="display:block;width:72px;height:72px;margin:0 auto;" />
-                         <div style="font-size:9px;color:${C.darkGray};margin-top:4px;line-height:1.4;">امسح لفتح المتجر</div>
-                       </div>`
-                    : ''
-                }
-              </td>
-            </tr>
-          </table>
-
-          <!-- Sender & Client Split Box (#048A81 border & headers) -->
-          <div style="margin-top:20px;border:2px solid ${C.secondary};background:#FFFFFF;">
-            <table style="width:100%;border-collapse:collapse;table-layout:fixed;">
-              <tr style="background:${C.secondary};color:#FFFFFF;">
-                <th style="width:50%;padding:9px 12px;text-align:center;font-size:13px;font-weight:700;line-height:1.5;border-left:1px solid rgba(255,255,255,0.3);">
-                  معلومات العميل &nbsp;/&nbsp; Client
-                </th>
-                <th style="width:50%;padding:9px 12px;text-align:center;font-size:13px;font-weight:700;line-height:1.5;">
-                  معلومات المرسل &nbsp;/&nbsp; Sender
-                </th>
-              </tr>
-              <tr>
-                <td style="width:50%;vertical-align:top;padding:12px 14px;text-align:center;border-left:1px solid ${C.secondary};font-size:11.5px;line-height:1.75;color:#111827;word-wrap:break-word;">
-                  ${d.clientLines.map((line) => `<div>${esc(line)}</div>`).join('')}
-                </td>
-                <td style="width:50%;vertical-align:top;padding:12px 14px;text-align:center;font-size:11.5px;line-height:1.75;color:#111827;word-wrap:break-word;">
-                  ${d.senderLines.map((line) => `<div>${esc(line)}</div>`).join('')}
-                </td>
-              </tr>
-            </table>
-          </div>
-          `
-              : `<div style="font-size:11.5px;color:${C.darkGray};margin-bottom:6px;line-height:1.6;">تابع بنود المستند: ${ltrSpan(d.docNumber, 'font-size:11px;font-weight:700;color:#000;')}</div>`
-          }
-
-          <!-- Items Table (#2E4057 header) -->
-          <table style="width:100%;border-collapse:collapse;table-layout:fixed;margin-top:20px;">
-            <thead>
-              <tr style="background:${C.primary};color:#FFFFFF;">
-                <th style="width:7%;padding:10px 4px;text-align:center;font-size:11.5px;font-weight:700;line-height:1.5;">م<div style="font-size:8.5px;font-weight:400;opacity:0.8;">No.</div></th>
-                <th style="width:41%;padding:10px 10px;text-align:right;font-size:11.5px;font-weight:700;line-height:1.5;">الوصف<div style="font-size:8.5px;font-weight:400;opacity:0.8;">Description</div></th>
-                <th style="width:12%;padding:10px 4px;text-align:center;font-size:11.5px;font-weight:700;line-height:1.5;">الوحدة<div style="font-size:8.5px;font-weight:400;opacity:0.8;">Unit</div></th>
-                <th style="width:18%;padding:10px 4px;text-align:center;font-size:11.5px;font-weight:700;line-height:1.5;">الكمية<div style="font-size:8.5px;font-weight:400;opacity:0.8;">Qty</div></th>
-                <th style="width:22%;padding:10px 8px;text-align:center;font-size:11.5px;font-weight:700;line-height:1.5;">الإجمالي<div style="font-size:8.5px;font-weight:400;opacity:0.8;">Total</div></th>
-              </tr>
-            </thead>
-            <tbody>${itemRows}</tbody>
-          </table>
-
-          ${
-            isLast
-              ? `
-          <!-- Totals & Terms -->
-          <table style="width:100%;border-collapse:collapse;table-layout:fixed;margin-top:22px;">
-            <tr>
-              <td style="width:54%;vertical-align:top;padding-left:18px;text-align:right;">
-                <div style="font-size:12.5px;font-weight:700;color:#111827;margin-bottom:6px;line-height:1.5;">شروط الدفع والملاحظات:</div>
-                <div style="font-size:11px;color:#374151;line-height:1.8;">
-                  <div>• ${esc(d.footerNote)}</div>
-                  <div>• يُرجى فحص الكمية والمقاس ودرجة اللون عند الاستلام.</div>
-                  ${d.notes ? `<div>• ملاحظة: ${esc(d.notes)}</div>` : ''}
-                </div>
-              </td>
-              <td style="width:46%;vertical-align:top;padding:0;">
-                <div style="border:1px solid #111827;background:#FFFFFF;">
-                  <table style="width:100%;border-collapse:collapse;table-layout:fixed;">
-                    <tr>
-                      <td style="padding:8px 12px;color:${C.darkGray};font-size:11.5px;text-align:right;width:48%;">المجموع الفرعي:</td>
-                      <td style="padding:8px 12px;text-align:left;width:52%;">${ltrSpan(formatMoney(d.subtotal, d.currency), 'font-size:11px;font-weight:600;color:#000;')}</td>
-                    </tr>
-                    ${
-                      d.discount > 0
-                        ? `<tr>
-                             <td style="padding:7px 12px;color:${C.darkGray};font-size:11.5px;text-align:right;">الخصم:</td>
-                             <td style="padding:7px 12px;text-align:left;">${ltrSpan(`- ${formatMoney(d.discount, d.currency)}`, 'font-size:11px;font-weight:600;color:#B91C1C;')}</td>
-                           </tr>`
-                        : ''
-                    }
-                    ${
-                      typeof d.paidAmount === 'number'
-                        ? `<tr>
-                             <td style="padding:7px 12px;color:${C.darkGray};font-size:11.5px;text-align:right;">المدفوع:</td>
-                             <td style="padding:7px 12px;text-align:left;">${ltrSpan(formatMoney(d.paidAmount, d.currency), 'font-size:11px;font-weight:600;color:#047857;')}</td>
-                           </tr>
-                           <tr>
-                             <td style="padding:7px 12px;color:${C.darkGray};font-size:11.5px;text-align:right;">المتبقي:</td>
-                             <td style="padding:7px 12px;text-align:left;">${ltrSpan(formatMoney(d.remainingAmount || 0, d.currency), `font-size:11px;font-weight:600;color:${(d.remainingAmount || 0) > 0 ? '#B91C1C' : '#000000'};`)}</td>
-                           </tr>`
-                        : ''
-                    }
-                    <tr style="background:${C.secondary};color:#FFFFFF;">
-                      <td style="padding:11px 12px;font-size:12.5px;font-weight:700;color:#FFFFFF;text-align:right;">المجموع النهائي:</td>
-                      <td style="padding:11px 12px;text-align:left;">${ltrSpan(formatMoney(d.finalTotal, d.currency), 'font-size:12px;font-weight:700;color:#FFFFFF;')}</td>
-                    </tr>
-                  </table>
-                </div>
-              </td>
-            </tr>
-          </table>
-          `
-              : ''
-          }
-
-          <!-- Footer -->
-          <div style="margin-top:28px;border-top:1px solid ${C.darkGray};padding-top:12px;text-align:center;">
-            <div style="font-family:${FONT_AMIRI};font-size:16px;font-weight:700;color:#000000;line-height:1.7;">شكراً لتعاملكم معنا</div>
-            <div style="font-size:9.5px;color:${C.darkGray};margin-top:3px;line-height:1.4;" dir="ltr">Thank you for your business &nbsp;•&nbsp; ${esc(d.storeName)} &nbsp;•&nbsp; Page ${pageIdx + 1}/${totalPages}</div>
-          </div>
-        </div>
-      </div>
-    `;
-  });
-}
-
-/* -------------------------------------------------------------------------- */
-/*  TEMPLATE 2: Modern (template_company2.py exact palette)                   */
-/*  Colors: #1F487E (Royal Blue), #FF914D (Orange), #E8E8E8, #555555          */
-/* -------------------------------------------------------------------------- */
-function renderModernTemplateSheets(d: InvoiceRenderData): string[] {
-  const C = PALETTE.modern;
-  const chunks = chunkItems(d.items, 6, 10);
-  const totalPages = chunks.length;
-
-  return chunks.map((slice, pageIdx) => {
-    const isFirst = pageIdx === 0;
-    const isLast = pageIdx === totalPages - 1;
-
-    const rowsHtml = slice.length
-      ? slice
-          .map(
-            (it) => `
+  return [`
+    <div style="${RESET}width:${SHEET_W}px;background:#FFFFFF;color:#000000;font-family:${FONT_UI};">
+      <div style="background:${C.primary};padding:${compact ? '14px' : '18px'} ${padX}px;">
+        <table style="width:100%;border-collapse:collapse;table-layout:fixed;">
           <tr>
-            <td style="padding:10px 10px;border-bottom:1px solid ${C.gray};text-align:right;vertical-align:middle;">
-              <div style="font-size:12px;font-weight:700;color:#111827;line-height:1.55;">${esc(it.name)}</div>
-              <div style="font-size:10px;color:${C.dark};line-height:1.5;margin-top:2px;">
-                ${it.dimensions ? `${esc(it.dimensions)} &nbsp;|&nbsp; ` : ''}SKU: ${ltrSpan(it.sku, `font-size:9.5px;color:${C.dark};`)}
-              </div>
+            <td style="width:30%;vertical-align:middle;text-align:right;padding:0;">
               ${
-                it.barcodePng
-                  ? `<div style="margin-top:4px;">
-                       <img src="${it.barcodePng}" alt="" style="display:block;height:18px;max-width:124px;object-fit:contain;" />
+                d.docBarcodePng
+                  ? `<div style="display:inline-block;background:#FFFFFF;padding:4px 6px;border-radius:3px;">
+                       <img src="${d.docBarcodePng}" alt="" style="display:block;height:24px;max-width:128px;object-fit:contain;" />
+                       <div style="font-family:${FONT_MONO};font-size:8px;color:${C.primary};text-align:center;margin-top:1px;" dir="ltr">${esc(d.docNumber)}</div>
                      </div>`
                   : ''
               }
             </td>
-            <td style="padding:10px 6px;border-bottom:1px solid ${C.gray};text-align:center;vertical-align:middle;font-size:11.5px;color:#111827;line-height:1.55;">
-              <div style="font-weight:600;">${ltrSpan(it.cartons, 'font-size:11px;font-weight:700;')} كارتون</div>
-              <div style="font-size:9.5px;color:${C.dark};">${ltrSpan(`${it.sqm.toFixed(2)} m²`, `font-size:9.5px;color:${C.dark};`)}</div>
+            <td style="width:40%;vertical-align:middle;text-align:center;padding:0 8px;">
+              <div style="font-family:${FONT_AMIRI};font-size:${compact ? '26px' : '30px'};font-weight:700;color:#FFFFFF;line-height:1.4;">${esc(d.docTitleAr)}</div>
+              <div style="font-family:${FONT_UI};font-size:9.5px;color:rgba(255,255,255,0.85);direction:ltr;line-height:1.3;">${esc(d.docTitleEn)}</div>
             </td>
-            <td style="padding:10px 10px;border-bottom:1px solid ${C.gray};text-align:left;vertical-align:middle;">
-              ${ltrBlock(formatMoney(it.lineTotal, d.currency), 'font-size:11.5px;font-weight:700;color:#000000;')}
+            <td style="width:30%;vertical-align:middle;text-align:left;padding:0;">
+              ${renderLogo(d.storeLogoUrl, d.storeName, true, 102, 46)}
             </td>
-          </tr>`,
-          )
-          .join('')
-      : `<tr><td colspan="3" style="padding:24px;text-align:center;color:${C.dark};font-size:12px;">لا توجد بنود</td></tr>`;
-
-    return `
-      <div style="${RESET}width:${SHEET_W}px;background:#FFFFFF;color:#000000;font-family:${FONT_UI};">
-        <div style="background:${C.header};padding:22px ${SHEET_PAD_X}px;">
-          <table style="width:100%;border-collapse:collapse;table-layout:fixed;">
-            <tr>
-              <td style="width:28%;vertical-align:middle;text-align:right;">
-                ${
-                  d.docBarcodePng
-                    ? `<div style="display:inline-block;background:#FFFFFF;padding:5px 7px;border-radius:3px;">
-                         <img src="${d.docBarcodePng}" alt="" style="display:block;height:28px;max-width:136px;object-fit:contain;" />
-                       </div>`
-                    : ''
-                }
-              </td>
-              <td style="width:44%;vertical-align:middle;text-align:center;padding:0 10px;">
-                <div style="font-family:${FONT_AMIRI};font-size:32px;font-weight:700;color:#FFFFFF;line-height:1.55;">${esc(d.docTitleAr)}</div>
-                <div style="font-size:10px;color:rgba(255,255,255,0.86);direction:ltr;line-height:1.4;margin-top:2px;">${esc(d.docTitleEn)}</div>
-              </td>
-              <td style="width:28%;vertical-align:middle;text-align:left;">
-                ${renderLogo(d.storeLogoUrl, d.storeName, true, 108, 52)}
-              </td>
-            </tr>
-          </table>
-        </div>
-
-        <div style="padding:24px ${SHEET_PAD_X}px 28px ${SHEET_PAD_X}px;">
-          ${
-            isFirst
-              ? `
-          <table style="width:100%;border-collapse:collapse;table-layout:fixed;">
-            <tr>
-              <td style="width:48%;vertical-align:top;padding-left:14px;">
-                <div style="background:${C.gray};padding:12px 14px;">
-                  <table style="width:100%;border-collapse:collapse;font-size:11.5px;">
-                    <tr><td style="color:${C.dark};padding:3px 0;text-align:right;width:40%;">رقم:</td><td style="text-align:left;width:60%;">${ltrSpan(d.docNumber, 'font-size:11px;font-weight:700;')}</td></tr>
-                    <tr><td style="color:${C.dark};padding:3px 0;text-align:right;">تاريخ:</td><td style="text-align:left;">${ltrSpan(d.dateStr, 'font-size:11px;')}</td></tr>
-                    <tr><td style="color:${C.dark};padding:3px 0;text-align:right;">${esc(d.dueOrStatusLabel)}</td><td style="text-align:left;font-weight:600;">${esc(d.dueOrStatusValue)}</td></tr>
-                  </table>
-                </div>
-              </td>
-              <td style="width:52%;vertical-align:top;text-align:left;padding-right:14px;">
-                ${
-                  d.storeQrPng
-                    ? `<div style="display:inline-block;border:1px solid ${C.gray};padding:6px;"><img src="${d.storeQrPng}" alt="" style="display:block;width:68px;height:68px;" /></div>`
-                    : ''
-                }
-              </td>
-            </tr>
-          </table>
-
-          <table style="width:100%;border-collapse:collapse;table-layout:fixed;margin-top:20px;border-top:1px solid ${C.gray};border-bottom:1px solid ${C.gray};">
-            <tr>
-              <td style="width:50%;vertical-align:top;text-align:right;padding:12px 0 12px 14px;font-size:11.5px;line-height:1.75;">
-                <div style="font-weight:700;color:${C.header};margin-bottom:3px;">بيانات العميل</div>
-                ${d.clientLines.map((l) => `<div>${esc(l)}</div>`).join('')}
-              </td>
-              <td style="width:50%;vertical-align:top;text-align:left;padding:12px 14px 12px 0;font-size:11.5px;line-height:1.75;">
-                <div style="font-weight:700;color:${C.header};margin-bottom:3px;">بيانات الشركة</div>
-                ${d.senderLines.map((l) => `<div>${esc(l)}</div>`).join('')}
-              </td>
-            </tr>
-          </table>
-          `
-              : `<div style="font-size:11.5px;color:${C.dark};margin-bottom:6px;">تابع بنود المستند: ${ltrSpan(d.docNumber, 'font-size:11px;font-weight:700;')}</div>`
-          }
-
-          <table style="width:100%;border-collapse:collapse;table-layout:fixed;margin-top:20px;">
-            <thead>
-              <tr style="background:${C.accent};color:#FFFFFF;">
-                <th style="width:54%;padding:10px 10px;text-align:right;font-size:12px;font-weight:700;line-height:1.5;">الوصف &nbsp;/&nbsp; Description</th>
-                <th style="width:22%;padding:10px 6px;text-align:center;font-size:12px;font-weight:700;line-height:1.5;">الكمية &nbsp;/&nbsp; Qty</th>
-                <th style="width:24%;padding:10px 10px;text-align:left;font-size:12px;font-weight:700;line-height:1.5;">المجموع &nbsp;/&nbsp; Total</th>
-              </tr>
-            </thead>
-            <tbody>${rowsHtml}</tbody>
-          </table>
-
-          ${
-            isLast
-              ? `
-          <table style="width:100%;border-collapse:collapse;table-layout:fixed;margin-top:22px;">
-            <tr>
-              <td style="width:48%;vertical-align:top;padding-left:16px;font-size:11px;color:${C.dark};line-height:1.75;">
-                <div style="font-weight:700;color:#111827;margin-bottom:4px;">ملاحظات:</div>
-                <div>• ${esc(d.footerNote)}</div>
-                ${d.notes ? `<div>• ${esc(d.notes)}</div>` : ''}
-              </td>
-              <td style="width:52%;vertical-align:top;">
-                <table style="width:100%;border-collapse:collapse;font-size:12px;">
-                  <tr><td style="color:${C.dark};padding:5px 0;text-align:right;">المجموع الفرعي:</td><td style="text-align:left;">${ltrSpan(formatMoney(d.subtotal, d.currency), 'font-size:11.5px;')}</td></tr>
-                  ${d.discount > 0 ? `<tr><td style="color:${C.dark};padding:5px 0;text-align:right;">الخصم:</td><td style="text-align:left;">${ltrSpan(`- ${formatMoney(d.discount, d.currency)}`, 'font-size:11.5px;color:#B91C1C;')}</td></tr>` : ''}
-                  ${typeof d.paidAmount === 'number' ? `<tr><td style="color:${C.dark};padding:5px 0;text-align:right;">المدفوع:</td><td style="text-align:left;">${ltrSpan(formatMoney(d.paidAmount, d.currency), 'font-size:11.5px;color:#047857;')}</td></tr>` : ''}
-                  ${typeof d.remainingAmount === 'number' ? `<tr><td style="color:${C.dark};padding:5px 0;text-align:right;">المتبقي:</td><td style="text-align:left;">${ltrSpan(formatMoney(d.remainingAmount, d.currency), `font-size:11.5px;color:${d.remainingAmount > 0 ? '#B91C1C' : '#000'};`)}</td></tr>` : ''}
-                  <tr style="border-top:2px solid ${C.header};"><td style="color:${C.header};font-weight:700;padding:10px 0;font-size:13.5px;text-align:right;">المجموع النهائي:</td><td style="text-align:left;">${ltrSpan(formatMoney(d.finalTotal, d.currency), `font-size:13px;font-weight:700;color:${C.header};`)}</td></tr>
-                </table>
-              </td>
-            </tr>
-          </table>
-          `
-              : ''
-          }
-
-          <div style="margin-top:30px;border-top:1px solid ${C.gray};padding-top:12px;text-align:center;">
-            <div style="font-family:${FONT_AMIRI};font-size:16px;font-weight:700;color:#000000;line-height:1.7;">شكراً لتعاملكم معنا</div>
-            <div style="font-size:9.5px;color:${C.dark};margin-top:3px;line-height:1.4;" dir="ltr">${esc(d.storeName)} &nbsp;•&nbsp; Page ${pageIdx + 1}/${totalPages}</div>
-          </div>
-        </div>
+          </tr>
+        </table>
       </div>
-    `;
-  });
-}
 
-/* -------------------------------------------------------------------------- */
-/*  TEMPLATE 3: Professional Minimal (template_company3.py exact palette)     */
-/*  Colors: #1E3D58 (Dark Steel Blue), #F5F5F5 (Soft Gray)                    */
-/* -------------------------------------------------------------------------- */
-function renderProfessionalTemplateSheets(d: InvoiceRenderData): string[] {
-  const C = PALETTE.professional;
-  const chunks = chunkItems(d.items, 7, 11);
-  const totalPages = chunks.length;
-
-  return chunks.map((slice, pageIdx) => {
-    const isFirst = pageIdx === 0;
-    const isLast = pageIdx === totalPages - 1;
-
-    const rowsHtml = slice.length
-      ? slice
-          .map(
-            (it) => `
+      <div style="padding:${compact ? '14px' : '18px'} ${padX}px ${compact ? '16px' : '22px'} ${padX}px;">
+        <table style="width:100%;border-collapse:collapse;table-layout:fixed;">
           <tr>
-            <td style="padding:10px 8px;border-bottom:1px solid #E5E7EB;text-align:right;vertical-align:middle;">
-              <div style="font-size:12px;font-weight:700;color:#111827;line-height:1.55;">${esc(it.name)}</div>
-              <div style="font-size:10px;color:${C.strongGray};line-height:1.5;margin-top:2px;">
-                ${it.dimensions ? `${esc(it.dimensions)} &nbsp;|&nbsp; ` : ''}${ltrSpan(it.sku, `font-size:9.5px;color:${C.strongGray};`)}
+            <td style="width:54%;vertical-align:top;text-align:right;padding-left:12px;">
+              <div style="background:${C.lightGray};border:1px solid #CBD5E1;padding:9px 12px;">
+                <table style="width:100%;border-collapse:collapse;table-layout:fixed;font-size:10.5px;">
+                  <tr>
+                    <td style="padding:2px 0;color:${C.darkGray};width:40%;text-align:right;">رقم المستند:</td>
+                    <td style="padding:2px 0;text-align:left;width:60%;">${ltrSpan(d.docNumber, 'font-size:10.5px;font-weight:700;color:#000000;')}</td>
+                  </tr>
+                  <tr>
+                    <td style="padding:2px 0;color:${C.darkGray};text-align:right;">التاريخ:</td>
+                    <td style="padding:2px 0;text-align:left;">${ltrSpan(d.dateStr, 'font-size:10px;color:#000000;')}</td>
+                  </tr>
+                  <tr>
+                    <td style="padding:2px 0;color:${C.darkGray};text-align:right;">${esc(d.dueOrStatusLabel)}</td>
+                    <td style="padding:2px 0;text-align:left;font-weight:700;color:${C.primary};">${esc(d.dueOrStatusValue)}</td>
+                  </tr>
+                  <tr>
+                    <td style="padding:2px 0;color:${C.darkGray};text-align:right;">طريقة الدفع:</td>
+                    <td style="padding:2px 0;text-align:left;color:#111827;">${esc(d.paymentLabel)}</td>
+                  </tr>
+                </table>
               </div>
             </td>
-            <td style="padding:10px 6px;border-bottom:1px solid #E5E7EB;text-align:center;vertical-align:middle;font-size:11.5px;color:#111827;">
-              ${ltrSpan(it.cartons, 'font-size:11px;font-weight:700;')} كارتون
-            </td>
-            <td style="padding:10px 8px;border-bottom:1px solid #E5E7EB;text-align:left;vertical-align:middle;">
-              ${ltrBlock(formatMoney(it.lineTotal, d.currency), 'font-size:11.5px;font-weight:700;color:#000000;')}
-            </td>
-          </tr>`,
-          )
-          .join('')
-      : `<tr><td colspan="3" style="padding:24px;text-align:center;color:${C.strongGray};font-size:12px;">لا توجد بنود</td></tr>`;
-
-    return `
-      <div style="${RESET}width:${SHEET_W}px;background:#FFFFFF;color:#000000;padding:34px ${SHEET_PAD_X}px;font-family:${FONT_UI};">
-        <table style="width:100%;border-collapse:collapse;table-layout:fixed;border-bottom:1.5px solid ${C.darkBlue};">
-          <tr>
-            <td style="width:55%;vertical-align:middle;text-align:right;padding-bottom:16px;">
-              <div style="font-family:${FONT_AMIRI};font-size:30px;font-weight:700;color:${C.darkBlue};line-height:1.55;">${esc(d.docTitleAr)}</div>
-              <div style="font-size:10px;color:${C.strongGray};direction:ltr;line-height:1.4;margin-top:2px;">${esc(d.docTitleEn)}</div>
-            </td>
-            <td style="width:45%;vertical-align:middle;text-align:left;padding-bottom:16px;">
-              ${renderLogo(d.storeLogoUrl, d.storeName, false, 118, 52)}
+            <td style="width:46%;vertical-align:middle;text-align:left;padding-right:12px;">
+              ${
+                d.storeQrPng
+                  ? `<div style="display:inline-block;text-align:center;border:1px solid #CBD5E1;padding:6px;background:#FFFFFF;">
+                       <img src="${d.storeQrPng}" alt="" style="display:block;width:${compact ? '56px' : '64px'};height:${compact ? '56px' : '64px'};margin:0 auto;" />
+                       <div style="font-size:8.5px;color:${C.darkGray};margin-top:3px;line-height:1.3;">امسح لفتح المتجر</div>
+                     </div>`
+                  : ''
+              }
             </td>
           </tr>
         </table>
 
-        ${
-          isFirst
-            ? `
-        <div style="margin-top:18px;font-size:11.5px;line-height:1.9;color:#111827;">
-          <div>رقم الفاتورة: ${ltrSpan(d.docNumber, 'font-size:11px;font-weight:700;')}</div>
-          <div>تاريخ الإصدار: ${ltrSpan(d.dateStr, 'font-size:11px;')}</div>
-          <div>${esc(d.dueOrStatusLabel)} <strong>${esc(d.dueOrStatusValue)}</strong></div>
+        <div style="margin-top:${compact ? '12px' : '14px'};border:1.5px solid ${C.secondary};background:#FFFFFF;">
+          <table style="width:100%;border-collapse:collapse;table-layout:fixed;">
+            <tr style="background:${C.secondary};color:#FFFFFF;">
+              <th style="width:50%;padding:6px 10px;text-align:center;font-size:11.5px;font-weight:700;line-height:1.4;border-left:1px solid rgba(255,255,255,0.3);">
+                معلومات العميل &nbsp;/&nbsp; Client
+              </th>
+              <th style="width:50%;padding:6px 10px;text-align:center;font-size:11.5px;font-weight:700;line-height:1.4;">
+                معلومات المرسل &nbsp;/&nbsp; Sender
+              </th>
+            </tr>
+            <tr>
+              <td style="width:50%;vertical-align:top;padding:8px 12px;text-align:right;border-left:1px solid ${C.secondary};font-size:10.5px;line-height:1.6;color:#111827;overflow-wrap:break-word;">
+                ${d.clientLines.map((line) => `<div>${esc(line)}</div>`).join('')}
+              </td>
+              <td style="width:50%;vertical-align:top;padding:8px 12px;text-align:right;font-size:10.5px;line-height:1.6;color:#111827;overflow-wrap:break-word;">
+                ${d.senderLines.map((line) => `<div>${esc(line)}</div>`).join('')}
+              </td>
+            </tr>
+          </table>
         </div>
 
-        <table style="width:100%;border-collapse:collapse;table-layout:fixed;margin-top:18px;">
+        <table style="width:100%;border-collapse:collapse;table-layout:fixed;margin-top:${compact ? '12px' : '14px'};border:1px solid #CBD5E1;">
+          <thead>
+            <tr style="background:${C.primary};color:#FFFFFF;">
+              <th style="width:6%;padding:7px 4px;text-align:center;font-size:10.5px;font-weight:700;border-left:1px solid rgba(255,255,255,0.18);">م</th>
+              <th style="width:42%;padding:7px 8px;text-align:right;font-size:10.5px;font-weight:700;border-left:1px solid rgba(255,255,255,0.18);">الوصف / Description</th>
+              <th style="width:11%;padding:7px 4px;text-align:center;font-size:10.5px;font-weight:700;border-left:1px solid rgba(255,255,255,0.18);">الوحدة</th>
+              <th style="width:19%;padding:7px 4px;text-align:center;font-size:10.5px;font-weight:700;border-left:1px solid rgba(255,255,255,0.18);">الكمية / Qty</th>
+              <th style="width:22%;padding:7px 6px;text-align:center;font-size:10.5px;font-weight:700;">الإجمالي / Total</th>
+            </tr>
+          </thead>
+          <tbody>${itemRows}</tbody>
+        </table>
+
+        <table style="width:100%;border-collapse:collapse;table-layout:fixed;margin-top:${compact ? '12px' : '16px'};">
           <tr>
-            <td style="width:50%;vertical-align:top;text-align:right;font-size:11.5px;line-height:1.75;padding-left:14px;">
-              <div style="font-weight:700;color:${C.darkBlue};margin-bottom:4px;">معلومات العميل:</div>
+            <td style="width:54%;vertical-align:top;padding-left:14px;text-align:right;">
+              <div style="font-size:11px;font-weight:700;color:#111827;margin-bottom:3px;">شروط الدفع والملاحظات:</div>
+              <div style="font-size:9.5px;color:#374151;line-height:1.65;">
+                <div>• ${esc(d.footerNote)}</div>
+                <div>• يُرجى فحص الكمية والمقاس ودرجة اللون عند الاستلام.</div>
+                ${d.notes ? `<div>• ملاحظة: ${esc(d.notes)}</div>` : ''}
+              </div>
+              ${renderInstallmentSummaryBox(d.installmentSummaryLines, '#CBD5E1', C.primary)}
+              ${renderLocationLinkBox(d.mapLocationUrl, C.primary, C.secondary)}
+            </td>
+            <td style="width:46%;vertical-align:top;padding:0;">
+              <div style="border:1.5px solid ${C.primary};background:#FFFFFF;">
+                <table style="width:100%;border-collapse:collapse;table-layout:fixed;">
+                  <tr style="border-bottom:1px solid #E2E8F0;">
+                    <td style="padding:6px 10px;color:${C.darkGray};font-size:10.5px;text-align:right;width:48%;">المجموع الفرعي:</td>
+                    <td style="padding:6px 10px;text-align:left;width:52%;">${ltrSpan(formatMoney(d.subtotal, d.currency), 'font-size:10.5px;font-weight:600;color:#000;')}</td>
+                  </tr>
+                  ${
+                    d.discount > 0
+                      ? `<tr style="border-bottom:1px solid #E2E8F0;">
+                           <td style="padding:6px 10px;color:${C.darkGray};font-size:10.5px;text-align:right;">الخصم:</td>
+                           <td style="padding:6px 10px;text-align:left;">${ltrSpan(`- ${formatMoney(d.discount, d.currency)}`, 'font-size:10.5px;font-weight:600;color:#B91C1C;')}</td>
+                         </tr>`
+                      : ''
+                  }
+                  ${
+                    typeof d.paidAmount === 'number'
+                      ? `<tr style="border-bottom:1px solid #E2E8F0;background:#F0FDF4;">
+                           <td style="padding:6px 10px;color:#065F46;font-size:10.5px;font-weight:600;text-align:right;">واصل / المدفوع:</td>
+                           <td style="padding:6px 10px;text-align:left;">${ltrSpan(formatMoney(d.paidAmount, d.currency), 'font-size:10.5px;font-weight:700;color:#047857;')}</td>
+                         </tr>
+                         <tr style="border-bottom:1px solid #E2E8F0;">
+                           <td style="padding:6px 10px;color:${(d.remainingAmount || 0) > 0 ? '#991B1B' : C.darkGray};font-size:10.5px;font-weight:600;text-align:right;">المتبقي:</td>
+                           <td style="padding:6px 10px;text-align:left;">${ltrSpan(formatMoney(d.remainingAmount || 0, d.currency), `font-size:10.5px;font-weight:700;color:${(d.remainingAmount || 0) > 0 ? '#B91C1C' : '#000000'};`)}</td>
+                         </tr>`
+                      : ''
+                  }
+                  <tr style="background:${C.secondary};color:#FFFFFF;">
+                    <td style="padding:9px 10px;font-size:11.5px;font-weight:700;color:#FFFFFF;text-align:right;">المجموع النهائي:</td>
+                    <td style="padding:9px 10px;text-align:left;">${ltrSpan(formatMoney(d.finalTotal, d.currency), 'font-size:11.5px;font-weight:700;color:#FFFFFF;')}</td>
+                  </tr>
+                </table>
+              </div>
+            </td>
+          </tr>
+        </table>
+
+        <div style="margin-top:${compact ? '14px' : '18px'};border-top:1px solid #CBD5E1;padding-top:8px;text-align:center;">
+          <div style="font-family:${FONT_AMIRI};font-size:14.5px;font-weight:700;color:#000000;line-height:1.5;">شكراً لتعاملكم معنا</div>
+          <div style="font-size:9px;color:${C.darkGray};margin-top:2px;" dir="ltr">Thank you for your business &nbsp;•&nbsp; ${esc(d.storeName)} &nbsp;•&nbsp; ${esc(d.docNumber)}</div>
+        </div>
+      </div>
+    </div>
+  `];
+}
+
+/* -------------------------------------------------------------------------- */
+/*  TEMPLATE 2: Modern — Strictly 1 A4 page per invoice/order                 */
+/* -------------------------------------------------------------------------- */
+function renderModernTemplateSheets(d: InvoiceRenderData): string[] {
+  const C = PALETTE.modern;
+  const compact = d.items.length > 7;
+  const cellPadY = compact ? '5px' : '8px';
+  const nameSize = compact ? '10.5px' : '11.5px';
+  const padX = compact ? 28 : SHEET_PAD_X;
+
+  const rowsHtml = d.items.length
+    ? d.items
+        .map(
+          (it, idx) => `
+          <tr style="background:${idx % 2 === 0 ? '#FFFFFF' : '#FAFAFA'};">
+            <td style="padding:${cellPadY} 8px;border-bottom:1px solid ${C.gray};text-align:right;vertical-align:middle;overflow-wrap:break-word;">
+              <div style="font-size:${nameSize};font-weight:700;color:#111827;line-height:1.45;">${esc(it.name)}</div>
+              <div style="font-size:9px;color:${C.dark};line-height:1.35;margin-top:1px;">
+                ${it.dimensions ? `${esc(it.dimensions)} &nbsp;|&nbsp; ` : ''}SKU: ${ltrSpan(it.sku, `font-size:8.5px;color:${C.dark};`)}
+              </div>
+            </td>
+            <td style="padding:${cellPadY} 6px;border-bottom:1px solid ${C.gray};text-align:center;vertical-align:middle;font-size:10.5px;color:#111827;line-height:1.4;">
+              <div style="font-weight:600;">${ltrSpan(it.cartons, 'font-size:10px;font-weight:700;')} كارتون</div>
+              <div style="font-size:8.5px;color:${C.dark};">${ltrSpan(`${it.sqm.toFixed(2)} m²`, `font-size:8.5px;color:${C.dark};`)}${it.pieces > 0 ? ` · ${it.pieces} قطعة` : ''}</div>
+            </td>
+            <td style="padding:${cellPadY} 8px;border-bottom:1px solid ${C.gray};text-align:left;vertical-align:middle;">
+              ${ltrBlock(formatMoney(it.lineTotal, d.currency), 'font-size:10.5px;font-weight:700;color:#000000;')}
+            </td>
+          </tr>`,
+        )
+        .join('')
+    : `<tr><td colspan="3" style="padding:20px;text-align:center;color:${C.dark};font-size:12px;">لا توجد بنود</td></tr>`;
+
+  return [`
+    <div style="${RESET}width:${SHEET_W}px;background:#FFFFFF;color:#000000;font-family:${FONT_UI};">
+      <div style="background:${C.header};padding:${compact ? '14px' : '18px'} ${padX}px;">
+        <table style="width:100%;border-collapse:collapse;table-layout:fixed;">
+          <tr>
+            <td style="width:30%;vertical-align:middle;text-align:right;">
+              ${
+                d.docBarcodePng
+                  ? `<div style="display:inline-block;background:#FFFFFF;padding:4px 6px;border-radius:3px;">
+                       <img src="${d.docBarcodePng}" alt="" style="display:block;height:24px;max-width:128px;object-fit:contain;" />
+                       <div style="font-family:${FONT_MONO};font-size:8px;color:${C.header};text-align:center;margin-top:1px;" dir="ltr">${esc(d.docNumber)}</div>
+                     </div>`
+                  : ''
+              }
+            </td>
+            <td style="width:40%;vertical-align:middle;text-align:center;padding:0 8px;">
+              <div style="font-family:${FONT_AMIRI};font-size:${compact ? '26px' : '30px'};font-weight:700;color:#FFFFFF;line-height:1.4;">${esc(d.docTitleAr)}</div>
+              <div style="font-size:9.5px;color:rgba(255,255,255,0.88);direction:ltr;line-height:1.3;">${esc(d.docTitleEn)}</div>
+            </td>
+            <td style="width:30%;vertical-align:middle;text-align:left;">
+              ${renderLogo(d.storeLogoUrl, d.storeName, true, 102, 46)}
+            </td>
+          </tr>
+        </table>
+      </div>
+      <div style="height:4px;background:${C.accent};"></div>
+
+      <div style="padding:${compact ? '14px' : '18px'} ${padX}px ${compact ? '16px' : '22px'} ${padX}px;">
+        <table style="width:100%;border-collapse:collapse;table-layout:fixed;">
+          <tr>
+            <td style="width:52%;vertical-align:top;padding-left:12px;">
+              <div style="background:#F3F4F6;border-right:3px solid ${C.accent};padding:9px 12px;">
+                <table style="width:100%;border-collapse:collapse;font-size:10.5px;">
+                  <tr><td style="color:${C.dark};padding:2px 0;text-align:right;width:42%;">رقم المستند:</td><td style="text-align:left;width:58%;">${ltrSpan(d.docNumber, 'font-size:10.5px;font-weight:700;')}</td></tr>
+                  <tr><td style="color:${C.dark};padding:2px 0;text-align:right;">التاريخ:</td><td style="text-align:left;">${ltrSpan(d.dateStr, 'font-size:10px;')}</td></tr>
+                  <tr><td style="color:${C.dark};padding:2px 0;text-align:right;">${esc(d.dueOrStatusLabel)}</td><td style="text-align:left;font-weight:700;color:${C.header};">${esc(d.dueOrStatusValue)}</td></tr>
+                  <tr><td style="color:${C.dark};padding:2px 0;text-align:right;">طريقة الدفع:</td><td style="text-align:left;">${esc(d.paymentLabel)}</td></tr>
+                </table>
+              </div>
+            </td>
+            <td style="width:48%;vertical-align:middle;text-align:left;padding-right:12px;">
+              ${
+                d.storeQrPng
+                  ? `<div style="display:inline-block;border:1px solid ${C.gray};padding:5px;"><img src="${d.storeQrPng}" alt="" style="display:block;width:${compact ? '56px' : '64px'};height:${compact ? '56px' : '64px'};" /></div>`
+                  : ''
+              }
+            </td>
+          </tr>
+        </table>
+
+        <table style="width:100%;border-collapse:collapse;table-layout:fixed;margin-top:${compact ? '12px' : '14px'};border-top:1px solid ${C.gray};border-bottom:1px solid ${C.gray};">
+          <tr>
+            <td style="width:50%;vertical-align:top;text-align:right;padding:8px 0 8px 12px;font-size:10.5px;line-height:1.6;border-left:1px solid ${C.gray};">
+              <div style="font-weight:700;color:${C.header};margin-bottom:2px;">بيانات العميل</div>
               ${d.clientLines.map((l) => `<div>${esc(l)}</div>`).join('')}
             </td>
-            <td style="width:50%;vertical-align:top;text-align:left;font-size:11.5px;line-height:1.75;padding-right:14px;">
-              <div style="font-weight:700;color:${C.darkBlue};margin-bottom:4px;">معلومات الشركة:</div>
+            <td style="width:50%;vertical-align:top;text-align:right;padding:8px 12px 8px 0;font-size:10.5px;line-height:1.6;">
+              <div style="font-weight:700;color:${C.header};margin-bottom:2px;">بيانات الشركة</div>
               ${d.senderLines.map((l) => `<div>${esc(l)}</div>`).join('')}
             </td>
           </tr>
         </table>
-        `
-            : `<div style="margin-top:16px;font-size:11.5px;color:${C.strongGray};">تابع بنود المستند: ${ltrSpan(d.docNumber, 'font-size:11px;font-weight:700;')}</div>`
-        }
 
-        <table style="width:100%;border-collapse:collapse;table-layout:fixed;margin-top:22px;">
+        <table style="width:100%;border-collapse:collapse;table-layout:fixed;margin-top:${compact ? '12px' : '14px'};border:1px solid ${C.gray};">
           <thead>
-            <tr style="background:${C.softGray};color:#111827;">
-              <th style="width:56%;padding:10px 8px;text-align:right;font-size:12px;font-weight:700;">الوصف</th>
-              <th style="width:20%;padding:10px 6px;text-align:center;font-size:12px;font-weight:700;">الكمية</th>
-              <th style="width:24%;padding:10px 8px;text-align:left;font-size:12px;font-weight:700;">المجموع</th>
+            <tr style="background:${C.accent};color:#FFFFFF;">
+              <th style="width:54%;padding:7px 8px;text-align:right;font-size:11px;font-weight:700;">الوصف &nbsp;/&nbsp; Description</th>
+              <th style="width:22%;padding:7px 6px;text-align:center;font-size:11px;font-weight:700;">الكمية &nbsp;/&nbsp; Qty</th>
+              <th style="width:24%;padding:7px 8px;text-align:left;font-size:11px;font-weight:700;">المجموع &nbsp;/&nbsp; Total</th>
             </tr>
           </thead>
           <tbody>${rowsHtml}</tbody>
         </table>
 
-        ${
-          isLast
-            ? `
-        <table style="width:100%;border-collapse:collapse;table-layout:fixed;margin-top:22px;">
+        <table style="width:100%;border-collapse:collapse;table-layout:fixed;margin-top:${compact ? '12px' : '16px'};">
           <tr>
-            <td style="width:45%;vertical-align:middle;">
-              ${d.docBarcodePng ? `<img src="${d.docBarcodePng}" alt="" style="display:block;height:28px;max-width:155px;object-fit:contain;" />` : ''}
+            <td style="width:52%;vertical-align:top;padding-left:14px;font-size:9.5px;color:${C.dark};line-height:1.65;">
+              <div style="font-size:11px;font-weight:700;color:#111827;margin-bottom:3px;">ملاحظات:</div>
+              <div>• ${esc(d.footerNote)}</div>
+              ${d.notes ? `<div>• ${esc(d.notes)}</div>` : ''}
+              ${renderInstallmentSummaryBox(d.installmentSummaryLines, C.gray, C.header)}
+              ${renderLocationLinkBox(d.mapLocationUrl, C.header, C.accent)}
             </td>
-            <td style="width:55%;vertical-align:top;">
-              <table style="width:100%;border-collapse:collapse;font-size:12px;">
-                <tr><td style="color:${C.strongGray};padding:4px 0;text-align:right;">المجموع الفرعي:</td><td style="text-align:left;">${ltrSpan(formatMoney(d.subtotal, d.currency), 'font-size:11.5px;')}</td></tr>
-                ${d.discount > 0 ? `<tr><td style="color:${C.strongGray};padding:4px 0;text-align:right;">الخصم:</td><td style="text-align:left;">${ltrSpan(`- ${formatMoney(d.discount, d.currency)}`, 'font-size:11.5px;color:#B91C1C;')}</td></tr>` : ''}
-                ${typeof d.paidAmount === 'number' ? `<tr><td style="color:${C.strongGray};padding:4px 0;text-align:right;">المدفوع:</td><td style="text-align:left;">${ltrSpan(formatMoney(d.paidAmount, d.currency), 'font-size:11.5px;color:#047857;')}</td></tr>` : ''}
-                ${typeof d.remainingAmount === 'number' ? `<tr><td style="color:${C.strongGray};padding:4px 0;text-align:right;">المتبقي:</td><td style="text-align:left;">${ltrSpan(formatMoney(d.remainingAmount, d.currency), 'font-size:11.5px;')}</td></tr>` : ''}
-                <tr style="border-top:1.5px solid ${C.darkBlue};"><td style="color:${C.darkBlue};font-weight:700;padding:10px 0;font-size:13.5px;text-align:right;">المجموع النهائي:</td><td style="text-align:left;">${ltrSpan(formatMoney(d.finalTotal, d.currency), `font-size:13px;font-weight:700;color:${C.darkBlue};`)}</td></tr>
+            <td style="width:48%;vertical-align:top;">
+              <table style="width:100%;border-collapse:collapse;font-size:10.5px;border:1px solid ${C.gray};">
+                <tr style="border-bottom:1px solid ${C.gray};"><td style="color:${C.dark};padding:6px 10px;text-align:right;">المجموع الفرعي:</td><td style="padding:6px 10px;text-align:left;">${ltrSpan(formatMoney(d.subtotal, d.currency), 'font-size:10.5px;')}</td></tr>
+                ${d.discount > 0 ? `<tr style="border-bottom:1px solid ${C.gray};"><td style="color:${C.dark};padding:6px 10px;text-align:right;">الخصم:</td><td style="padding:6px 10px;text-align:left;">${ltrSpan(`- ${formatMoney(d.discount, d.currency)}`, 'font-size:10.5px;color:#B91C1C;')}</td></tr>` : ''}
+                ${typeof d.paidAmount === 'number' ? `<tr style="border-bottom:1px solid ${C.gray};background:#F0FDF4;"><td style="color:#065F46;font-weight:600;padding:6px 10px;text-align:right;">واصل / المدفوع:</td><td style="padding:6px 10px;text-align:left;">${ltrSpan(formatMoney(d.paidAmount, d.currency), 'font-size:10.5px;font-weight:700;color:#047857;')}</td></tr>` : ''}
+                ${typeof d.remainingAmount === 'number' ? `<tr style="border-bottom:1px solid ${C.gray};"><td style="color:${d.remainingAmount > 0 ? '#991B1B' : C.dark};font-weight:600;padding:6px 10px;text-align:right;">المتبقي:</td><td style="padding:6px 10px;text-align:left;">${ltrSpan(formatMoney(d.remainingAmount, d.currency), `font-size:10.5px;font-weight:700;color:${d.remainingAmount > 0 ? '#B91C1C' : '#000'};`)}</td></tr>` : ''}
+                <tr style="background:${C.header};color:#FFFFFF;"><td style="font-weight:700;padding:9px 10px;font-size:12px;text-align:right;">المجموع النهائي:</td><td style="padding:9px 10px;text-align:left;">${ltrSpan(formatMoney(d.finalTotal, d.currency), 'font-size:11.5px;font-weight:700;color:#FFFFFF;')}</td></tr>
               </table>
             </td>
           </tr>
         </table>
-        `
-            : ''
-        }
 
-        <div style="margin-top:34px;border-top:1px solid #E5E7EB;padding-top:12px;text-align:center;">
-          <div style="font-family:${FONT_AMIRI};font-size:16px;font-weight:700;color:${C.darkBlue};line-height:1.7;">نشكركم على ثقتكم بنا</div>
-          <div style="font-size:9.5px;color:${C.strongGray};margin-top:3px;line-height:1.5;">${esc(d.footerNote)}</div>
+        <div style="margin-top:${compact ? '14px' : '18px'};border-top:1px solid ${C.gray};padding-top:8px;text-align:center;">
+          <div style="font-family:${FONT_AMIRI};font-size:14.5px;font-weight:700;color:#000000;">شكراً لتعاملكم معنا</div>
+          <div style="font-size:9px;color:${C.dark};margin-top:2px;" dir="ltr">${esc(d.storeName)} &nbsp;•&nbsp; ${esc(d.docNumber)}</div>
         </div>
       </div>
-    `;
-  });
+    </div>
+  `];
+}
+
+/* -------------------------------------------------------------------------- */
+/*  TEMPLATE 3: Professional Minimal — Strictly 1 A4 page per invoice/order   */
+/* -------------------------------------------------------------------------- */
+function renderProfessionalTemplateSheets(d: InvoiceRenderData): string[] {
+  const C = PALETTE.professional;
+  const compact = d.items.length > 7;
+  const cellPadY = compact ? '5px' : '8px';
+  const nameSize = compact ? '10.5px' : '11.5px';
+  const padX = compact ? 28 : SHEET_PAD_X;
+
+  const rowsHtml = d.items.length
+    ? d.items
+        .map(
+          (it, idx) => `
+          <tr style="background:${idx % 2 === 0 ? '#FFFFFF' : '#FAFAFA'};">
+            <td style="padding:${cellPadY} 8px;border-bottom:1px solid #E5E7EB;text-align:right;vertical-align:middle;overflow-wrap:break-word;">
+              <div style="font-size:${nameSize};font-weight:700;color:#111827;line-height:1.45;">${esc(it.name)}</div>
+              <div style="font-size:9px;color:${C.strongGray};line-height:1.35;margin-top:1px;">
+                ${it.dimensions ? `${esc(it.dimensions)} &nbsp;|&nbsp; ` : ''}${ltrSpan(it.sku, `font-size:8.5px;color:${C.strongGray};`)}
+              </div>
+            </td>
+            <td style="padding:${cellPadY} 6px;border-bottom:1px solid #E5E7EB;text-align:center;vertical-align:middle;font-size:10.5px;color:#111827;line-height:1.4;">
+              <div>${ltrSpan(it.cartons, 'font-size:10px;font-weight:700;')} كارتون</div>
+              <div style="font-size:8.5px;color:${C.strongGray};">${ltrSpan(`${it.sqm.toFixed(2)} m²`, `font-size:8.5px;color:${C.strongGray};`)}</div>
+            </td>
+            <td style="padding:${cellPadY} 8px;border-bottom:1px solid #E5E7EB;text-align:left;vertical-align:middle;">
+              ${ltrBlock(formatMoney(it.lineTotal, d.currency), 'font-size:10.5px;font-weight:700;color:#000000;')}
+            </td>
+          </tr>`,
+        )
+        .join('')
+    : `<tr><td colspan="3" style="padding:20px;text-align:center;color:${C.strongGray};font-size:12px;">لا توجد بنود</td></tr>`;
+
+  return [`
+    <div style="${RESET}width:${SHEET_W}px;background:#FFFFFF;color:#000000;padding:${compact ? '20px' : '26px'} ${padX}px;font-family:${FONT_UI};">
+      <table style="width:100%;border-collapse:collapse;table-layout:fixed;border-bottom:2px solid ${C.darkBlue};">
+        <tr>
+          <td style="width:55%;vertical-align:middle;text-align:right;padding-bottom:12px;">
+            <div style="font-family:${FONT_AMIRI};font-size:${compact ? '24px' : '28px'};font-weight:700;color:${C.darkBlue};line-height:1.4;">${esc(d.docTitleAr)}</div>
+            <div style="font-size:9.5px;color:${C.strongGray};direction:ltr;line-height:1.3;">${esc(d.docTitleEn)}</div>
+          </td>
+          <td style="width:45%;vertical-align:middle;text-align:left;padding-bottom:12px;">
+            ${renderLogo(d.storeLogoUrl, d.storeName, false, 112, 46)}
+          </td>
+        </tr>
+      </table>
+
+      <table style="width:100%;border-collapse:collapse;table-layout:fixed;margin-top:12px;">
+        <tr>
+          <td style="width:55%;vertical-align:top;font-size:10.5px;line-height:1.75;color:#111827;">
+            <div>رقم المستند: ${ltrSpan(d.docNumber, 'font-size:10.5px;font-weight:700;')}</div>
+            <div>تاريخ الإصدار: ${ltrSpan(d.dateStr, 'font-size:10px;')}</div>
+            <div>${esc(d.dueOrStatusLabel)} <strong>${esc(d.dueOrStatusValue)}</strong> &nbsp;|&nbsp; ${esc(d.paymentLabel)}</div>
+          </td>
+          <td style="width:45%;vertical-align:top;text-align:left;">
+            ${d.docBarcodePng ? `<img src="${d.docBarcodePng}" alt="" style="display:inline-block;height:26px;max-width:148px;object-fit:contain;" />` : ''}
+          </td>
+        </tr>
+      </table>
+
+      <table style="width:100%;border-collapse:collapse;table-layout:fixed;margin-top:12px;background:${C.softGray};border:1px solid #E5E7EB;">
+        <tr>
+          <td style="width:50%;vertical-align:top;text-align:right;font-size:10.5px;line-height:1.6;padding:8px 12px;border-left:1px solid #E5E7EB;">
+            <div style="font-weight:700;color:${C.darkBlue};margin-bottom:2px;">معلومات العميل:</div>
+            ${d.clientLines.map((l) => `<div>${esc(l)}</div>`).join('')}
+          </td>
+          <td style="width:50%;vertical-align:top;text-align:right;font-size:10.5px;line-height:1.6;padding:8px 12px;">
+            <div style="font-weight:700;color:${C.darkBlue};margin-bottom:2px;">معلومات الشركة:</div>
+            ${d.senderLines.map((l) => `<div>${esc(l)}</div>`).join('')}
+          </td>
+        </tr>
+      </table>
+
+      <table style="width:100%;border-collapse:collapse;table-layout:fixed;margin-top:14px;border:1px solid #E5E7EB;">
+        <thead>
+          <tr style="background:${C.darkBlue};color:#FFFFFF;">
+            <th style="width:56%;padding:7px 8px;text-align:right;font-size:11px;font-weight:700;">الوصف</th>
+            <th style="width:20%;padding:7px 6px;text-align:center;font-size:11px;font-weight:700;">الكمية</th>
+            <th style="width:24%;padding:7px 8px;text-align:left;font-size:11px;font-weight:700;">المجموع</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+
+      <table style="width:100%;border-collapse:collapse;table-layout:fixed;margin-top:14px;">
+        <tr>
+          <td style="width:52%;vertical-align:top;padding-left:14px;font-size:9.5px;color:${C.strongGray};line-height:1.65;">
+            <div style="font-size:10.5px;font-weight:700;color:${C.darkBlue};margin-bottom:2px;">ملاحظات:</div>
+            <div>• ${esc(d.footerNote)}</div>
+            ${d.notes ? `<div>• ${esc(d.notes)}</div>` : ''}
+            ${renderInstallmentSummaryBox(d.installmentSummaryLines, '#E5E7EB', C.darkBlue)}
+            ${renderLocationLinkBox(d.mapLocationUrl, C.darkBlue, C.darkBlue)}
+          </td>
+          <td style="width:48%;vertical-align:top;">
+            <table style="width:100%;border-collapse:collapse;font-size:10.5px;border:1px solid #E5E7EB;">
+              <tr style="border-bottom:1px solid #E5E7EB;"><td style="color:${C.strongGray};padding:6px 10px;text-align:right;">المجموع الفرعي:</td><td style="padding:6px 10px;text-align:left;">${ltrSpan(formatMoney(d.subtotal, d.currency), 'font-size:10.5px;')}</td></tr>
+              ${d.discount > 0 ? `<tr style="border-bottom:1px solid #E5E7EB;"><td style="color:${C.strongGray};padding:6px 10px;text-align:right;">الخصم:</td><td style="padding:6px 10px;text-align:left;">${ltrSpan(`- ${formatMoney(d.discount, d.currency)}`, 'font-size:10.5px;color:#B91C1C;')}</td></tr>` : ''}
+              ${typeof d.paidAmount === 'number' ? `<tr style="border-bottom:1px solid #E5E7EB;background:#F0FDF4;"><td style="color:#065F46;font-weight:600;padding:6px 10px;text-align:right;">واصل / المدفوع:</td><td style="padding:6px 10px;text-align:left;">${ltrSpan(formatMoney(d.paidAmount, d.currency), 'font-size:10.5px;font-weight:700;color:#047857;')}</td></tr>` : ''}
+              ${typeof d.remainingAmount === 'number' ? `<tr style="border-bottom:1px solid #E5E7EB;"><td style="color:${d.remainingAmount > 0 ? '#991B1B' : C.strongGray};font-weight:600;padding:6px 10px;text-align:right;">المتبقي:</td><td style="padding:6px 10px;text-align:left;">${ltrSpan(formatMoney(d.remainingAmount, d.currency), `font-size:10.5px;font-weight:700;color:${d.remainingAmount > 0 ? '#B91C1C' : '#000'};`)}</td></tr>` : ''}
+              <tr style="border-top:2px solid ${C.darkBlue};background:${C.softGray};"><td style="color:${C.darkBlue};font-weight:700;padding:9px 10px;font-size:12px;text-align:right;">المجموع النهائي:</td><td style="padding:9px 10px;text-align:left;">${ltrSpan(formatMoney(d.finalTotal, d.currency), `font-size:11.5px;font-weight:700;color:${C.darkBlue};`)}</td></tr>
+            </table>
+          </td>
+        </tr>
+      </table>
+
+      <div style="margin-top:${compact ? '16px' : '22px'};border-top:1px solid #E5E7EB;padding-top:8px;text-align:center;">
+        <div style="font-family:${FONT_AMIRI};font-size:14.5px;font-weight:700;color:${C.darkBlue};">نشكركم على ثقتكم بنا</div>
+        <div style="font-size:9px;color:${C.strongGray};margin-top:2px;">${esc(d.footerNote)}</div>
+      </div>
+    </div>
+  `];
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1148,6 +1163,7 @@ export async function exportInvoicePdf(
   branchDisplayName?: string,
   products?: ProductRecord[],
   template: InvoicePdfTemplate = 'classic',
+  includeBarcodeGallery = false,
 ): Promise<void> {
   const storeName = settings.storeName || 'قصر السيراميك';
   const currency = settings.currency || 'IQD';
@@ -1182,7 +1198,7 @@ export async function exportInvoicePdf(
         );
         const [barcodePng, qrPng] = await Promise.all([
           generateBarcodePng(barcodeVal, { height: 42, width: 2.0, lineColor: barColor }),
-          generateQrPng(productUrl, 150, barColor),
+          includeBarcodeGallery ? generateQrPng(productUrl, 150, barColor) : Promise.resolve(''),
         ]);
         const unitLabel = item.saleUnit === 'sqm' ? 'م²' : item.saleUnit === 'piece' ? 'قطعة' : 'كارتون';
         return {
@@ -1208,9 +1224,37 @@ export async function exportInvoicePdf(
   const paidAmount = Number(invoice.paidAmount || 0);
   const remainingAmount = Number(invoice.remainingAmount || 0);
   const statusAr =
-    remainingAmount <= 0 ? 'مدفوعة بالكامل' : paidAmount > 0 ? 'دفع جزئي' : 'آجل / غير مدفوعة';
+    remainingAmount <= 0 ? 'واصل المبلغ بالكامل' : paidAmount > 0 ? 'واصل جزء من المبلغ' : 'آجل / أقساط';
   const footerNote =
     settings.invoiceFooterNote || 'شكراً لتعاملكم مع قصر السيراميك — يُرجى فحص الكمية والمقاس عند الاستلام.';
+
+  const installmentSummaryLines: string[] = [];
+  if (invoice.paymentPlan === 'credit' || invoice.installmentCount) {
+    if (invoice.downPayment && invoice.downPayment > 0) {
+      installmentSummaryLines.push(`الدفعة الأولى: ${formatMoney(invoice.downPayment, currency)}`);
+    }
+    if (invoice.installmentCount) {
+      installmentSummaryLines.push(
+        `خطة التقسيط: ${invoice.installmentCount} دفعة / ${invoice.installmentMonths || invoice.installmentCount} شهر` +
+          (invoice.monthlyInstallment ? ` — القسط: ${formatMoney(invoice.monthlyInstallment, currency)}` : ''),
+      );
+    }
+    if (invoice.firstDueDate) {
+      installmentSummaryLines.push(`موعد أول قسط: ${invoice.firstDueDate}`);
+    }
+  }
+  if (invoice.guarantorName) {
+    installmentSummaryLines.push(
+      `الكفيل القانوني: ${invoice.guarantorName}` +
+        (invoice.guarantorPhone ? ` (${invoice.guarantorPhone})` : ''),
+    );
+  }
+  if (invoice.guarantorIdNumber) {
+    installmentSummaryLines.push(`رقم هوية/وطنية الكفيل: ${invoice.guarantorIdNumber}`);
+  }
+  if (invoice.guarantorWorkplace) {
+    installmentSummaryLines.push(`دائرة / عمل الكفيل: ${invoice.guarantorWorkplace}`);
+  }
 
   const data: InvoiceRenderData = {
     docTitleAr: 'فــاتــورة',
@@ -1218,9 +1262,14 @@ export async function exportInvoicePdf(
     docNumber: invoice.invoiceNumber,
     orderNumber: invoice.orderNumber || invoice.orderId || '—',
     dateStr: formatDateEn(invoice.createdAt),
-    dueOrStatusLabel: 'حالة الفاتورة:',
+    dueOrStatusLabel: 'حالة السداد:',
     dueOrStatusValue: statusAr,
-    paymentLabel: 'نقداً / تحويل بنكي',
+    paymentLabel:
+      invoice.paymentPlan === 'credit'
+        ? 'أقساط / آجل'
+        : invoice.paymentPlan === 'partial'
+        ? 'واصل جزء من المبلغ'
+        : 'نقداً / واصل بالكامل',
     storeName,
     storeLogoUrl: settings.logoUrl,
     senderLines: [
@@ -1236,6 +1285,8 @@ export async function exportInvoicePdf(
       invoice.customerAddress || '',
       invoice.orderNumber ? `رقم الطلب: ${invoice.orderNumber}` : '',
     ].filter(Boolean),
+    mapLocationUrl: invoice.mapLocation,
+    installmentSummaryLines,
     items: enrichedItems,
     subtotal: Number(invoice.subtotal || 0),
     discount: Number(invoice.discount || 0),
@@ -1255,19 +1306,20 @@ export async function exportInvoicePdf(
       ? renderProfessionalTemplateSheets(data)
       : renderClassicTemplateSheets(data);
 
-  const barcodeSheets = renderBarcodeGallerySheets(enrichedItems, {
-    storeName,
-    docNumber: invoice.invoiceNumber,
-    primary: barColor,
-    secondary: secColor,
-    footerNote,
-  });
+  const sheetsToExport = includeBarcodeGallery
+    ? [
+        ...invoiceSheets,
+        ...renderBarcodeGallerySheets(enrichedItems, {
+          storeName,
+          docNumber: invoice.invoiceNumber,
+          primary: barColor,
+          secondary: secColor,
+          footerNote,
+        }),
+      ]
+    : invoiceSheets;
 
-  await renderSheetsToPdf(
-    [...invoiceSheets, ...barcodeSheets],
-    `Invoice-${invoice.invoiceNumber}.pdf`,
-    'portrait',
-  );
+  await renderSheetsToPdf(sheetsToExport, `Invoice-${invoice.invoiceNumber}.pdf`, 'portrait');
 }
 
 export async function exportOrderPdf(
@@ -1276,6 +1328,7 @@ export async function exportOrderPdf(
   branchDisplayName?: string,
   products?: ProductRecord[],
   template: InvoicePdfTemplate = 'classic',
+  includeBarcodeGallery = false,
 ): Promise<void> {
   const storeName = settings.storeName || 'قصر السيراميك';
   const currency = settings.currency || 'IQD';
@@ -1313,7 +1366,7 @@ export async function exportOrderPdf(
         );
         const [barcodePng, qrPng] = await Promise.all([
           generateBarcodePng(barcodeVal, { height: 42, width: 2.0, lineColor: barColor }),
-          generateQrPng(productUrl, 150, barColor),
+          includeBarcodeGallery ? generateQrPng(productUrl, 150, barColor) : Promise.resolve(''),
         ]);
         const unitLabel = item.saleUnit === 'sqm' ? 'م²' : item.saleUnit === 'piece' ? 'قطعة' : 'كارتون';
         return {
@@ -1358,8 +1411,9 @@ export async function exportOrderPdf(
     clientLines: [
       order.customerName,
       `هاتف: ${order.phone}`,
-      [order.governorate, order.address].filter(Boolean).join(' — '),
+      [order.governorate, order.district, order.area, order.address].filter(Boolean).join(' — '),
     ].filter(Boolean),
+    mapLocationUrl: order.mapLocation,
     items: enrichedItems,
     subtotal: Number(order.subtotal || 0),
     discount: Number(order.discountAmount || 0),
@@ -1378,15 +1432,20 @@ export async function exportOrderPdf(
       ? renderProfessionalTemplateSheets(data)
       : renderClassicTemplateSheets(data);
 
-  const barcodeSheets = renderBarcodeGallerySheets(enrichedItems, {
-    storeName,
-    docNumber: order.orderNumber,
-    primary: barColor,
-    secondary: secColor,
-    footerNote,
-  });
+  const sheetsToExport = includeBarcodeGallery
+    ? [
+        ...sheets,
+        ...renderBarcodeGallerySheets(enrichedItems, {
+          storeName,
+          docNumber: order.orderNumber,
+          primary: barColor,
+          secondary: secColor,
+          footerNote,
+        }),
+      ]
+    : sheets;
 
-  await renderSheetsToPdf([...sheets, ...barcodeSheets], `Order-${order.orderNumber}.pdf`, 'portrait');
+  await renderSheetsToPdf(sheetsToExport, `Order-${order.orderNumber}.pdf`, 'portrait');
 }
 
 /* -------------------------------------------------------------------------- */

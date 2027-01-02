@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   ArrowRight,
+  Box,
   CheckCircle2,
   MapPin,
   MessageCircle,
@@ -12,7 +13,6 @@ import {
 } from 'lucide-react';
 import {
   doc,
-  onSnapshot,
   serverTimestamp,
   setDoc,
 } from 'firebase/firestore';
@@ -93,79 +93,136 @@ export function StandaloneProductPage({
 
   const product = matchedFromCatalog || directProduct;
 
-  // Live direct snapshot fallback in case productId wasn't in initial batch
+  // Smart 1-time cached fetch fallback in case productId wasn't in initial catalog cache (0 ongoing listener units!)
   useEffect(() => {
     if (matchedFromCatalog) {
       setLoading(false);
       return;
     }
-    const unsub = onSnapshot(
-      doc(db, 'products', productIdOrSku),
-      (snap) => {
-        if (snap.exists() && snap.data()?.isPublished === true) {
-          setDirectProduct({ id: snap.id, ...(snap.data() as Omit<ProductRecord, 'id'>) });
-        } else {
-          setDirectProduct(null);
+    let cancelled = false;
+    void (async () => {
+      try {
+        const { doc: fsDoc, getDoc } = await import('firebase/firestore');
+        const { idbGet, idbSet, singleFlight } = await import('../../services/browserComputeEngine');
+        const { trackFirestoreOp, trackSavedReads } = await import('../../services/firestoreQuotaTracker');
+        const cacheKey = `qr_prod_${productIdOrSku}`;
+        const cached = await idbGet<ProductRecord | null>(cacheKey, { maxAgeMs: 10 * 60_000 });
+        if (cached) {
+          trackSavedReads(1);
+          if (!cancelled) {
+            setDirectProduct(cached);
+            setLoading(false);
+          }
+          return;
         }
-        setLoading(false);
-      },
-      () => {
-        setDirectProduct(null);
-        setLoading(false);
+        const data = await singleFlight(cacheKey, async () => {
+          const snap = await getDoc(fsDoc(db, 'products', productIdOrSku));
+          trackFirestoreOp('reads', 'products', 1);
+          if (snap.exists() && snap.data()?.isPublished === true) {
+            const p = { id: snap.id, ...(snap.data() as Omit<ProductRecord, 'id'>) };
+            await idbSet(cacheKey, p);
+            return p;
+          }
+          return null;
+        });
+        if (!cancelled) setDirectProduct(data);
+      } catch {
+        if (!cancelled) setDirectProduct(null);
+      } finally {
+        if (!cancelled) setLoading(false);
       }
-    );
-    return () => unsub();
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [matchedFromCatalog, productIdOrSku]);
 
-  // Live branch listener if QR came from a branch label (?branch=slug)
+  // Cached 1-time branch lookup if QR came from a branch label (?branch=slug)
   useEffect(() => {
     if (!branchSlug) {
       setBranch(null);
       return;
     }
-    const unsub = onSnapshot(
-      doc(db, 'branches', branchSlug),
-      (snap) => {
-        if (snap.exists() && snap.data()?.isActive === true) {
-          setBranch({ id: snap.id, ...(snap.data() as Omit<BranchRecord, 'id'>) });
-        } else {
-          setBranch(null);
+    let cancelled = false;
+    void (async () => {
+      try {
+        const { doc: fsDoc, getDoc } = await import('firebase/firestore');
+        const { idbGet, idbSet, singleFlight } = await import('../../services/browserComputeEngine');
+        const { trackFirestoreOp, trackSavedReads } = await import('../../services/firestoreQuotaTracker');
+        const cacheKey = `branch_meta_${branchSlug}`;
+        const cached = await idbGet<BranchRecord>(cacheKey, { maxAgeMs: 3 * 60_000 });
+        if (cached && cached.isActive) {
+          trackSavedReads(1);
+          if (!cancelled) setBranch(cached);
+          return;
         }
-      },
-      () => setBranch(null)
-    );
-    return () => unsub();
+        const bData = await singleFlight(cacheKey, async () => {
+          const snap = await getDoc(fsDoc(db, 'branches', branchSlug));
+          trackFirestoreOp('reads', 'branches', 1);
+          if (snap.exists() && snap.data()?.isActive === true) {
+            const rec = { id: snap.id, ...(snap.data() as Omit<BranchRecord, 'id'>) };
+            await idbSet(cacheKey, rec);
+            return rec;
+          }
+          return null;
+        });
+        if (!cancelled) setBranch(bData);
+      } catch {
+        if (!cancelled) setBranch(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [branchSlug]);
 
-  // Live branch price listener (respects branch visibility toggle instantaneously!)
+  // Cached 1-time branch price lookup (zero open real-time listener!)
   useEffect(() => {
     if (!branch || !product || branch.hideAllPrices !== false) {
       setBranchPrice(null);
       return;
     }
-    const bpId = `${branch.slug}__${product.id}`;
-    const unsub = onSnapshot(
-      doc(db, 'branchPricing', bpId),
-      (snap) => {
-        if (snap.exists()) {
-          const row = snap.data() as Omit<BranchPricingRecord, 'id'>;
-          if (row.isVisibleInBranch && Number(row.pricePerMeter || 0) > 0) {
-            setBranchPrice({
-              productId: product.id,
-              pricePerMeter: Number(row.pricePerMeter || 0),
-              pricePerCarton: Number(row.pricePerCarton || 0),
-              pricePerPiece: Number(row.pricePerPiece || 0),
-              updatedBy: row.updatedBy || '',
-              updatedAt: row.updatedAt,
-            });
-            return;
-          }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const { doc: fsDoc, getDoc } = await import('firebase/firestore');
+        const { idbGet, idbSet, singleFlight } = await import('../../services/browserComputeEngine');
+        const { trackFirestoreOp, trackSavedReads } = await import('../../services/firestoreQuotaTracker');
+        const bpId = `${branch.slug}__${product.id}`;
+        const cacheKey = `bp_single_${bpId}`;
+        const cached = await idbGet<ProductPricingRecord | null>(cacheKey, { maxAgeMs: 3 * 60_000 });
+        if (cached) {
+          trackSavedReads(1);
+          if (!cancelled) setBranchPrice(cached);
+          return;
         }
-        setBranchPrice(null);
-      },
-      () => setBranchPrice(null)
-    );
-    return () => unsub();
+        const priceRec = await singleFlight(cacheKey, async () => {
+          const snap = await getDoc(fsDoc(db, 'branchPricing', bpId));
+          trackFirestoreOp('reads', 'branchPricing', 1);
+          if (snap.exists()) {
+            const row = snap.data() as Omit<BranchPricingRecord, 'id'>;
+            if (row.isVisibleInBranch && Number(row.pricePerMeter || 0) > 0) {
+              const p: ProductPricingRecord = {
+                productId: product.id,
+                pricePerMeter: Number(row.pricePerMeter || 0),
+                pricePerCarton: Number(row.pricePerCarton || 0),
+                pricePerPiece: Number(row.pricePerPiece || 0),
+                updatedBy: row.updatedBy || '',
+              };
+              await idbSet(cacheKey, p);
+              return p;
+            }
+          }
+          return null;
+        });
+        if (!cancelled) setBranchPrice(priceRec);
+      } catch {
+        if (!cancelled) setBranchPrice(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [branch, product]);
 
   const isBranchMode = Boolean(branch);
@@ -420,6 +477,23 @@ export function StandaloneProductPage({
                     <span className="text-[11px] font-medium text-[#475467]">ضمان الجودة</span>
                   </div>
                 </div>
+
+                {settings.roomVisualizerEnabled !== false && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onNavigate(
+                        `/room-planner?product=${encodeURIComponent(product.id)}${
+                          branchSlug ? `&branch=${encodeURIComponent(branchSlug)}` : ''
+                        }`
+                      )
+                    }
+                    className="flex h-12 w-full items-center justify-center gap-2 rounded-xl border border-[#C8A97E] bg-gradient-to-l from-[#1E1D1B] to-[#322C24] px-4 text-xs font-bold text-[#F7E8CC] shadow-sm transition hover:brightness-110 active:scale-[0.99]"
+                  >
+                    <Box className="h-4 w-4 text-[#E8BE78]" />
+                    <span>جرّب هذا السيراميك في غرفتك (3D) بمقاساته الحقيقية</span>
+                  </button>
+                )}
               </motion.div>
 
               {/* Calculator & Direct Order Column */}
@@ -495,10 +569,15 @@ export function StandaloneProductPage({
                     <span className="text-xs font-semibold text-[#344054]">الكمية</span>
                     <QuantityStepper
                       value={quantity}
-                      min={1}
-                      step={saleUnit === 'sqm' ? 0.5 : 1}
+                      min={saleUnit === 'sqm' ? 0.1 : 1}
+                      step={saleUnit === 'sqm' ? 0.25 : 1}
+                      allowDecimal={saleUnit === 'sqm'}
                       unitLabel={SALE_UNIT_LABELS[saleUnit]}
-                      onChange={(next) => setQuantity(Math.max(1, next))}
+                      onChange={(next) =>
+                        setQuantity(
+                          saleUnit === 'sqm' ? Math.max(0.1, next) : Math.max(1, Math.round(next))
+                        )
+                      }
                     />
                   </div>
 
@@ -649,30 +728,41 @@ export function StandaloneProductPage({
               </motion.div>
             </div>
 
-            {/* Bottom Underline Tabs */}
-            <div className="mt-10 border-t border-[#E4E7EC] pt-2">
-              <div className="flex gap-6 border-b border-[#E4E7EC]">
+            {/* Creative Animated Tabs */}
+            <div className="mt-10 border-t border-[#E4E7EC] pt-5">
+              <div className="inline-flex w-full gap-1.5 overflow-x-auto rounded-2xl border border-[#E4E7EC] bg-[#F4F3EF] p-1.5 sm:w-auto">
                 {[
-                  { id: 'specs' as const, label: 'المواصفات الهندسية' },
+                  { id: 'specs' as const, label: 'المواصفات الفنية' },
                   { id: 'description' as const, label: 'وصف المنتج' },
                 ].map((tab) => (
                   <button
                     key={tab.id}
                     type="button"
                     onClick={() => setActiveTab(tab.id)}
-                    className={`border-b-2 py-3 text-sm font-semibold transition ${
-                      activeTab === tab.id
-                        ? 'border-[#465FFF] text-[#465FFF]'
-                        : 'border-transparent text-[#667085] hover:text-[#101828]'
+                    className={`relative rounded-xl px-5 py-2.5 text-sm font-semibold transition ${
+                      activeTab === tab.id ? 'text-white' : 'text-[#475467] hover:text-[#101828]'
                     }`}
                   >
-                    {tab.label}
+                    {activeTab === tab.id && (
+                      <motion.span
+                        layoutId="standalone-active-tab"
+                        transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                        className="absolute inset-0 rounded-xl bg-[#1E1D1B] shadow-md"
+                      />
+                    )}
+                    <span className="relative z-10">{tab.label}</span>
                   </button>
                 ))}
               </div>
               <div className="pt-5">
                 {activeTab === 'specs' ? (
-                  <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  <motion.dl
+                    key="standalone-specs"
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.28 }}
+                    className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3"
+                  >
                     {[
                       { label: 'القياس', value: product.dimensions, mono: true },
                       { label: 'المنشأ', value: product.origin },
@@ -683,20 +773,28 @@ export function StandaloneProductPage({
                     ].map((spec) => (
                       <div
                         key={spec.label}
-                        className="flex items-center justify-between gap-2 rounded-lg border border-[#E4E7EC] bg-[#F9FAFB] px-3.5 py-2.5 text-xs"
+                        className="rounded-xl border border-[#E2DFD9] bg-gradient-to-br from-white to-[#F7F6F3] p-4 transition hover:-translate-y-0.5 hover:border-[#C8A97E] hover:shadow-md"
                       >
-                        <dt className="text-[#667085]">{spec.label}</dt>
-                        <dd className={`font-semibold text-[#101828] ${spec.mono ? 'font-mono tabular-nums' : ''}`}>
+                        <dt className="text-[11px] font-medium text-[#6B6760]">{spec.label}</dt>
+                        <dd className={`mt-1 text-sm font-bold text-[#171717] ${spec.mono ? 'font-mono tabular-nums' : ''}`}>
                           {spec.value}
                         </dd>
                       </div>
                     ))}
-                  </dl>
+                  </motion.dl>
                 ) : (
-                  <p className="max-w-3xl text-sm leading-relaxed text-[#475467]">
-                    {product.description ||
-                      `بلاط ${product.name} بقياس ${product.dimensions} من منشأ ${product.origin}. يغطي الكارتون الواحد مساحة ${product.sqmPerCarton} م².`}
-                  </p>
+                  <motion.div
+                    key="standalone-desc"
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.28 }}
+                    className="rounded-2xl border border-[#E2DFD9] bg-gradient-to-br from-[#FAF9F6] via-white to-[#F2F0EB] p-6 shadow-sm"
+                  >
+                    <p className="max-w-3xl text-sm leading-8 text-[#344054]">
+                      {product.description ||
+                        `بلاط ${product.name} بقياس ${product.dimensions} من منشأ ${product.origin}. يغطي الكارتون الواحد مساحة ${product.sqmPerCarton} م².`}
+                    </p>
+                  </motion.div>
                 )}
               </div>
             </div>

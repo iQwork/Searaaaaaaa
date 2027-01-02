@@ -8,12 +8,10 @@ import {
 } from 'framer-motion';
 import {
   ArrowUpLeft,
-  Check,
+  Box,
   ChevronDown,
   Clock,
   Eye,
-  LayoutGrid,
-  List,
   MapPin,
   MessageCircle,
   Phone,
@@ -23,12 +21,14 @@ import {
 } from 'lucide-react';
 import {
   doc,
-  onSnapshot,
+  getDoc,
   serverTimestamp,
   setDoc,
 } from 'firebase/firestore';
 import { db } from '../../firebase';
+import { idbGet, idbSet, singleFlight } from '../../services/browserComputeEngine';
 import { fetchBranchPricingSmart } from '../../services/catalogCacheService';
+import { trackFirestoreOp, trackSavedReads } from '../../services/firestoreQuotaTracker';
 import { useStore } from '../../contexts/StoreContext';
 import type {
   AdvertisementRecord,
@@ -125,7 +125,9 @@ interface HeroSectionProps {
   description?: string;
   ctaText: string;
   showPrices: boolean;
+  showRoomVisualizer: boolean;
   onQuickAction: () => void;
+  onOpenRoomPlanner: () => void;
 }
 
 function HeroSection({
@@ -136,7 +138,9 @@ function HeroSection({
   description,
   ctaText,
   showPrices,
+  showRoomVisualizer,
   onQuickAction,
+  onOpenRoomPlanner,
 }: HeroSectionProps) {
   const heroRef = useRef<HTMLElement>(null);
   const { scrollYProgress } = useScroll({
@@ -232,6 +236,18 @@ function HeroSection({
           >
             {showPrices ? 'استعراض السلة والطلب' : 'استفسار سريع عبر واتساب'}
           </motion.button>
+          {showRoomVisualizer && (
+            <motion.button
+              whileHover={{ y: -3, scale: 1.02 }}
+              whileTap={{ scale: 0.96 }}
+              type="button"
+              onClick={onOpenRoomPlanner}
+              className="inline-flex items-center gap-2 rounded-full border border-[#E8BE78]/70 bg-gradient-to-l from-[#C8A97E] to-[#E8BE78] px-6 py-3.5 text-sm font-bold text-[#11100E] shadow-[0_10px_28px_-8px_rgba(200,169,126,0.55)] transition hover:brightness-105"
+            >
+              <Box className="h-4 w-4" />
+              <span>جرّب السيراميك في غرفتك 3D</span>
+            </motion.button>
+          )}
         </motion.div>
       </motion.div>
 
@@ -265,6 +281,7 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
     updateCartQty,
     removeFromCart,
     clearCart,
+    searchProducts,
   } = useStore();
 
   const [branch, setBranch] = useState<BranchRecord | null>(null);
@@ -274,11 +291,21 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('all');
-  const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
-  const [quickAddedId, setQuickAddedId] = useState<string | null>(null);
   const [selectedProduct, setSelectedProduct] = useState<ProductRecord | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [branchDraftItems, setBranchDraftItems] = useState<CartItem[]>([]);
+  const cartButtonRef = useRef<HTMLButtonElement>(null);
+  const [cartShakeKey, setCartShakeKey] = useState(0);
+  const [flyingItems, setFlyingItems] = useState<
+    {
+      id: number;
+      imgUrl: string;
+      startX: number;
+      startY: number;
+      endX: number;
+      endY: number;
+    }[]
+  >([]);
 
   const { scrollYProgress } = useScroll();
   const progressScaleX = useSpring(scrollYProgress, {
@@ -291,11 +318,12 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
   const showPrices = isBranchMode
     ? branch?.hideAllPrices === false
     : settings.showMainStorePrices;
+  const showRoomVisualizer = settings.roomVisualizerEnabled !== false;
   const activePricingMap = isBranchMode ? branchPricingMap : pricingMap;
   const activeWhatsapp =
     isBranchMode && branch?.phone ? branch.phone : settings.whatsappNumber;
 
-  // Real-time branch listener (zero refresh when branch settings/price visibility changes)
+  // Ultra-low-read branch metadata fetch (IndexedDB 3-min cache + single-flight dedup instead of open listener per visitor)
   useEffect(() => {
     if (!branchSlug) {
       setBranch(null);
@@ -307,54 +335,72 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
 
     setBranchLoading(true);
     setBranchNotFound(false);
-    let visitLogged = false;
+    let cancelled = false;
 
-    const unsubBranch = onSnapshot(
-      doc(db, 'branches', branchSlug),
-      (snap) => {
-        if (!snap.exists() || snap.data()?.isActive !== true) {
+    void (async () => {
+      try {
+        const cacheKey = `branch_meta_${branchSlug}`;
+        let bData = await idbGet<BranchRecord>(cacheKey, { maxAgeMs: 3 * 60_000 });
+        if (bData && bData.isActive) {
+          trackSavedReads(1);
+        } else {
+          bData = await singleFlight(cacheKey, async () => {
+            const snap = await getDoc(doc(db, 'branches', branchSlug));
+            trackFirestoreOp('reads', 'branches', 1);
+            if (!snap.exists() || snap.data()?.isActive !== true) {
+              return null;
+            }
+            const rec = { id: snap.id, ...(snap.data() as Omit<BranchRecord, 'id'>) };
+            await idbSet(cacheKey, rec);
+            return rec;
+          });
+        }
+
+        if (cancelled) return;
+        if (!bData) {
           setBranchNotFound(true);
           setBranch(null);
           setBranchPricingMap({});
           setBranchLoading(false);
           return;
         }
-        const bData = { id: snap.id, ...(snap.data() as Omit<BranchRecord, 'id'>) };
         setBranch(bData);
         setBranchNotFound(false);
         setBranchLoading(false);
 
-        if (!visitLogged) {
-          visitLogged = true;
-          const sessionKey = `visited_branch_${bData.slug}`;
-          let alreadyLogged = false;
-          try {
-            alreadyLogged = sessionStorage.getItem(sessionKey) === '1';
-          } catch {
-            alreadyLogged = false;
-          }
-          if (!alreadyLogged) {
-            try {
-              sessionStorage.setItem(sessionKey, '1');
-            } catch {
-              // ignore storage errors
-            }
-            const visitId = `vis_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-            void setDoc(doc(db, 'branchVisits', visitId), {
-              branchId: bData.slug,
-              createdAt: serverTimestamp(),
-            }).catch(() => {});
-          }
+        const sessionKey = `visited_branch_${bData.slug}`;
+        let alreadyLogged = false;
+        try {
+          alreadyLogged = sessionStorage.getItem(sessionKey) === '1';
+        } catch {
+          alreadyLogged = false;
         }
-      },
-      () => {
-        setBranchNotFound(true);
-        setBranch(null);
-        setBranchLoading(false);
+        if (!alreadyLogged) {
+          try {
+            sessionStorage.setItem(sessionKey, '1');
+          } catch {
+            // ignore storage errors
+          }
+          const visitId = `vis_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+          void setDoc(doc(db, 'branchVisits', visitId), {
+            branchId: bData.slug,
+            createdAt: serverTimestamp(),
+          })
+            .then(() => trackFirestoreOp('writes', 'branchVisits', 1))
+            .catch(() => {});
+        }
+      } catch {
+        if (!cancelled) {
+          setBranchNotFound(true);
+          setBranch(null);
+          setBranchLoading(false);
+        }
       }
-    );
+    })();
 
-    return () => unsubBranch();
+    return () => {
+      cancelled = true;
+    };
   }, [branchSlug]);
 
   // Ultra-low-read branch pricing (1 tiny tuple doc + localStorage version cache, auto-refreshes when priceVersion bumps!)
@@ -410,20 +456,16 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
   }, [products, settings.showProducts, isBranchMode, branch]);
 
   const filteredProducts = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return publishedProducts.filter((p) => {
-      if (selectedCategoryId !== 'all' && p.categoryId !== selectedCategoryId) return false;
-      if (!q) return true;
-      return (
-        p.name.toLowerCase().includes(q) ||
-        p.sku.toLowerCase().includes(q) ||
-        p.barcode.toLowerCase().includes(q) ||
-        p.dimensions.toLowerCase().includes(q) ||
-        p.brand.toLowerCase().includes(q) ||
-        p.origin.toLowerCase().includes(q)
-      );
-    });
-  }, [publishedProducts, selectedCategoryId, searchQuery]);
+    const q = searchQuery.trim();
+    const baseList = q
+      ? (() => {
+          const allowed = new Set(publishedProducts.map((p) => p.id));
+          return searchProducts(q).filter((p) => allowed.has(p.id));
+        })()
+      : publishedProducts;
+    if (selectedCategoryId === 'all') return baseList;
+    return baseList.filter((p) => p.categoryId === selectedCategoryId);
+  }, [publishedProducts, selectedCategoryId, searchQuery, searchProducts]);
 
   const uniqueOriginsCount = useMemo(() => {
     const origins = new Set(publishedProducts.map((p) => (p.origin || '').trim()).filter(Boolean));
@@ -482,20 +524,53 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
     setDrawerOpen(true);
   };
 
-  const handleQuickAdd = (e: React.MouseEvent, product: ProductRecord) => {
+  const triggerFlyToCart = (product: ProductRecord, sourceRect?: DOMRect | null) => {
+    const targetRect = cartButtonRef.current?.getBoundingClientRect();
+    if (!sourceRect || !targetRect) {
+      setCartShakeKey((k) => k + 1);
+      return;
+    }
+    const id = Date.now() + Math.floor(Math.random() * 1000);
+    const startX = sourceRect.left + sourceRect.width / 2 - 28;
+    const startY = sourceRect.top + sourceRect.height / 2 - 28;
+    const endX = targetRect.left + targetRect.width / 2 - 28;
+    const endY = targetRect.top + targetRect.height / 2 - 28;
+    setFlyingItems((prev) => [
+      ...prev,
+      { id, imgUrl: product.imageUrls[0] || '', startX, startY, endX, endY },
+    ]);
+    setTimeout(() => {
+      setCartShakeKey((k) => k + 1);
+    }, 520);
+    setTimeout(() => {
+      setFlyingItems((prev) => prev.filter((item) => item.id !== id));
+    }, 760);
+  };
+
+  const handleAddWithAnimation = (
+    product: ProductRecord,
+    unit: SaleUnit,
+    qty: number,
+    sourceRect?: DOMRect | null
+  ) => {
+    if (isBranchMode) {
+      handleAddBranchToCart(product, unit, qty);
+    } else {
+      addToCart(product, unit, qty);
+    }
+    triggerFlyToCart(product, sourceRect);
+  };
+
+  const handleQuickAdd = (e: React.MouseEvent<HTMLButtonElement>, product: ProductRecord) => {
     e.stopPropagation();
     const defaultUnit: SaleUnit = product.saleUnits?.includes('carton')
       ? 'carton'
       : product.saleUnits?.[0] || 'carton';
-    if (isBranchMode) {
-      handleAddBranchToCart(product, defaultUnit, 1);
-    } else {
-      addToCart(product, defaultUnit, 1);
-    }
-    setQuickAddedId(product.id);
-    setTimeout(() => {
-      setQuickAddedId((curr) => (curr === product.id ? null : curr));
-    }, 1400);
+    const cardImg =
+      (e.currentTarget.closest('article')?.querySelector('img') as HTMLElement | null) ||
+      e.currentTarget;
+    const rect = cardImg.getBoundingClientRect();
+    handleAddWithAnimation(product, defaultUnit, 1, rect);
   };
 
   const activeCart = isBranchMode ? branchDraftItems : cart;
@@ -532,7 +607,11 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
     (isBranchMode && branch?.instagramUrl?.trim()) || settings.instagramUrl;
   const activeFacebook =
     (isBranchMode && branch?.facebookUrl?.trim()) || settings.facebookUrl;
-  const activeCustomLinks = isBranchMode ? branch?.customLinks || [] : [];
+  const activeTiktok = !isBranchMode ? settings.tiktokUrl : '';
+  const activeYoutube = !isBranchMode ? settings.youtubeUrl : '';
+  const activeTelegram = !isBranchMode ? settings.telegramUrl : '';
+  const activeSnapchat = !isBranchMode ? settings.snapchatUrl : '';
+  const activeCustomLinks = isBranchMode ? branch?.customLinks || [] : settings.customLinks || [];
   const activeDeliveryPolicy =
     (isBranchMode && branch?.deliveryPolicy?.trim()) || settings.deliveryPolicy;
   const activeExchangePolicy =
@@ -613,27 +692,45 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
               </a>
             </nav>
 
-            <div className="flex shrink-0 items-center gap-3">
+            <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+              {showRoomVisualizer && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onNavigate(
+                      isBranchMode && branch
+                        ? `/room-planner?branch=${encodeURIComponent(branch.slug)}`
+                        : '/room-planner'
+                    )
+                  }
+                  className="flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[#C8A97E] bg-[#1E1D1B] px-3 text-[11px] font-bold text-[#F5E4C3] shadow-sm transition hover:bg-[#322C24] active:scale-95 sm:px-4 sm:text-xs"
+                >
+                  <Box className="h-3.5 w-3.5 text-[#E8BE78]" />
+                  <span className="hidden sm:inline">غرفتك 3D</span>
+                  <span className="sm:hidden">3D</span>
+                </button>
+              )}
               {showPrices ? (
-                <motion.button
-                  whileHover={{ y: -1, scale: 1.02 }}
-                  whileTap={{ scale: 0.95 }}
+                <button
+                  ref={cartButtonRef}
                   type="button"
                   onClick={() => setDrawerOpen(true)}
-                  className="btn-shimmer flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full bg-[var(--store-accent,#1E1D1B)] px-5 py-2 text-xs font-medium text-[#FAF9F6] shadow-md transition hover:shadow-lg"
+                  className={`btn-shimmer flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full bg-[var(--store-accent,#1E1D1B)] px-5 py-2 text-xs font-medium text-[#FAF9F6] shadow-md transition hover:scale-[1.03] hover:shadow-lg active:scale-95 ${
+                    cartShakeKey > 0 ? 'animate-cart-shake' : ''
+                  }`}
+                  key={cartShakeKey}
                 >
                   <ShoppingBag className="h-4 w-4" />
                   <span>السلة</span>
-                  <motion.span
-                    key={activeCart.length}
-                    initial={{ scale: 0.65, opacity: 0.6 }}
-                    animate={{ scale: 1, opacity: 1 }}
-                    transition={{ type: 'spring', stiffness: 420, damping: 18 }}
-                    className="font-mono tabular-nums"
+                  <span
+                    key={`badge-${activeCart.length}-${cartShakeKey}`}
+                    className={`rounded-full bg-[#C8A97E] px-1.5 py-0.5 font-mono text-[11px] font-bold leading-none tabular-nums text-[#141311] ${
+                      cartShakeKey > 0 ? 'animate-cart-badge-pop' : ''
+                    }`}
                   >
-                    ({activeCart.length})
-                  </motion.span>
-                </motion.button>
+                    {activeCart.length}
+                  </span>
+                </button>
               ) : (
                 <motion.a
                   whileHover={{ y: -1, scale: 1.02 }}
@@ -670,6 +767,7 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
           description={heroSubtitleText}
           ctaText={heroCtaLabel}
           showPrices={showPrices}
+          showRoomVisualizer={showRoomVisualizer}
           onQuickAction={() => {
             if (showPrices) {
               setDrawerOpen(true);
@@ -677,6 +775,13 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
               window.open(formatWhatsAppHref(activeWhatsapp), '_blank', 'noopener,noreferrer');
             }
           }}
+          onOpenRoomPlanner={() =>
+            onNavigate(
+              isBranchMode && branch
+                ? `/room-planner?branch=${encodeURIComponent(branch.slug)}`
+                : '/room-planner'
+            )
+          }
         />
 
         {/* Seamless Architectural Marquee Strip */}
@@ -861,40 +966,6 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
                     className="h-10 w-full rounded-lg border border-[#D0D5DD] bg-[#F9FAFB] pl-4 pr-10 text-sm text-[#101828] placeholder-[#667085] shadow-[0_1px_2px_rgba(16,24,40,0.05)] transition focus:border-[#465FFF] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#ECF3FF]"
                   />
                 </div>
-
-                {/* Grid / List view toggle matching danilo62x/ecommerce-react */}
-                <div
-                  role="group"
-                  aria-label="طريقة عرض المنتجات"
-                  className="inline-flex h-10 shrink-0 items-center self-start rounded-lg border border-[#E4E7EC] bg-[#F2F4F7] p-1 sm:self-auto"
-                >
-                  <button
-                    type="button"
-                    onClick={() => setViewMode('grid')}
-                    aria-label="عرض شبكي"
-                    aria-pressed={viewMode === 'grid'}
-                    className={`flex h-8 w-9 items-center justify-center rounded-md transition ${
-                      viewMode === 'grid'
-                        ? 'bg-white text-[#101828] shadow-[0_1px_2px_rgba(16,24,40,0.08)]'
-                        : 'text-[#667085] hover:text-[#101828]'
-                    }`}
-                  >
-                    <LayoutGrid className="h-4 w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setViewMode('list')}
-                    aria-label="عرض قائمة"
-                    aria-pressed={viewMode === 'list'}
-                    className={`flex h-8 w-9 items-center justify-center rounded-md transition ${
-                      viewMode === 'list'
-                        ? 'bg-white text-[#101828] shadow-[0_1px_2px_rgba(16,24,40,0.08)]'
-                        : 'text-[#667085] hover:text-[#101828]'
-                    }`}
-                  >
-                    <List className="h-4 w-4" />
-                  </button>
-                </div>
               </div>
             </motion.div>
 
@@ -929,260 +1000,77 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
                     : 'جرّب تعديل كلمة البحث أو اختيار قسم آخر.'}
                 </p>
               </motion.div>
-            ) : viewMode === 'list' ? (
-              <div className="space-y-4">
-                {filteredProducts.map((product, index) => {
-                  const pricing = showPrices ? activePricingMap[product.id] ?? null : null;
-                  const hasVisiblePrice = Boolean(showPrices && pricing && pricing.pricePerMeter > 0);
-                  const justAdded = quickAddedId === product.id;
-                  return (
-                    <div key={product.id} className="contents">
-                      <motion.article
-                        initial={{ opacity: 0, y: 16 }}
-                        whileInView={{ opacity: 1, y: 0 }}
-                        viewport={{ once: true, amount: 0.1 }}
-                        transition={{
-                          duration: 0.4,
-                          delay: Math.min((index % 4) * 0.04, 0.14),
-                          ease: APPLE_EASE,
-                        }}
-                        onClick={() => handleProductClick(product)}
-                        className="group flex cursor-pointer flex-col gap-4 rounded-2xl border border-[#E4E7EC] bg-white p-4 shadow-[0_1px_2px_rgba(16,24,40,0.05)] transition hover:border-[#D0D5DD] hover:shadow-[0_4px_8px_-2px_rgba(16,24,40,0.1),0_2px_4px_-2px_rgba(16,24,40,0.06)] sm:flex-row sm:items-center"
-                      >
-                        <div className="relative h-44 w-full shrink-0 overflow-hidden rounded-xl border border-[#F2F4F7] bg-[#F2F4F7] sm:h-36 sm:w-36">
-                          <SafeImage
-                            src={product.imageUrls[0]}
-                            alt={product.name}
-                            className="h-full w-full object-cover transition duration-500 ease-out group-hover:scale-105"
-                          />
-                        </div>
-
-                        <div className="flex min-w-0 flex-1 flex-col justify-between gap-3">
-                          <div>
-                            <p className="text-xs font-medium text-[#667085]">
-                              {product.brand || product.origin} · {product.dimensions} ·{' '}
-                              {AVAILABILITY_LABELS[product.availability]}
-                            </p>
-                            <h3 className="mt-1 text-lg font-semibold leading-snug text-[#101828] transition-colors group-hover:text-[#465FFF]">
-                              {product.name}
-                            </h3>
-                            <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-[#667085]">
-                              {product.description ||
-                                `${product.origin} · ${product.sqmPerCarton} م² في الكارتون · ${product.piecesPerCarton} قطعة`}
-                            </p>
-                            <p className="mt-1.5 font-mono text-[11px] text-[#667085]" dir="ltr">
-                              SKU: {product.sku} · {product.sqmPerCarton} m²/carton
-                            </p>
-                          </div>
-
-                          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#F2F4F7] pt-3">
-                            {hasVisiblePrice && pricing ? (
-                              <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-                                <span className="font-mono text-lg font-bold tabular-nums text-[#101828]">
-                                  {formatCurrencyAmount(pricing.pricePerMeter, settings.currency)}
-                                  <span className="mr-1 font-sans text-xs font-normal text-[#667085]">
-                                    / م²
-                                  </span>
-                                </span>
-                                <span className="font-mono text-xs tabular-nums text-[#667085]">
-                                  الكارتون:{' '}
-                                  {formatCurrencyAmount(pricing.pricePerCarton, settings.currency)}
-                                </span>
-                              </div>
-                            ) : (
-                              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#344054]">
-                                {isBranchMode ? (
-                                  'اطلب عبر الفرع'
-                                ) : (
-                                  <>
-                                    <MessageCircle className="h-3.5 w-3.5 text-[#465FFF]" />
-                                    الاستفسار عن السعر عبر واتساب
-                                  </>
-                                )}
-                              </span>
-                            )}
-
-                            <div className="flex items-center gap-2">
-                              {hasVisiblePrice && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => handleQuickAdd(e, product)}
-                                  className={`inline-flex h-10 items-center gap-2 rounded-lg px-4 text-xs font-semibold transition ${
-                                    justAdded
-                                      ? 'bg-[#12B76A] text-white'
-                                      : 'bg-[#465FFF] text-white shadow-[0_1px_2px_rgba(16,24,40,0.05)] hover:bg-[#3641F5]'
-                                  }`}
-                                >
-                                  {justAdded ? (
-                                    <Check className="h-4 w-4" />
-                                  ) : (
-                                    <ShoppingBag className="h-4 w-4" />
-                                  )}
-                                  {justAdded ? 'تمت الإضافة' : 'أضف للسلة'}
-                                </button>
-                              )}
-                              <span className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-[#D0D5DD] bg-white px-3.5 text-xs font-medium text-[#344054] transition group-hover:border-[#465FFF] group-hover:text-[#465FFF]">
-                                <Eye className="h-4 w-4" />
-                                التفاصيل
-                              </span>
-                            </div>
-                          </div>
-                        </div>
-                      </motion.article>
-
-                      {betweenProductsAd && index === 2 && (
-                        <div>
-                          <AdBanner ad={betweenProductsAd} />
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
             ) : (
-              <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+              <div className="grid grid-cols-2 gap-3.5 sm:gap-5 md:grid-cols-3 xl:grid-cols-4">
                 {filteredProducts.map((product, index) => {
-                  const pricing = showPrices ? activePricingMap[product.id] ?? null : null;
-                  const hasVisiblePrice = Boolean(showPrices && pricing && pricing.pricePerMeter > 0);
-                  const justAdded = quickAddedId === product.id;
                   return (
                     <div key={product.id} className="contents">
                       <motion.article
                         initial={{ opacity: 0, y: 18 }}
                         whileInView={{ opacity: 1, y: 0 }}
-                        viewport={{ once: true, amount: 0.12 }}
+                        viewport={{ once: true, amount: 0.1 }}
+                        whileHover={{ y: -5 }}
+                        whileTap={{ scale: 0.985 }}
                         transition={{
-                          duration: 0.45,
-                          delay: Math.min((index % 4) * 0.04, 0.14),
+                          duration: 0.38,
+                          delay: Math.min((index % 4) * 0.035, 0.14),
                           ease: APPLE_EASE,
                         }}
                         onClick={() => handleProductClick(product)}
-                        className="group flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-[#E4E7EC] bg-white shadow-[0_1px_2px_rgba(16,24,40,0.05)] transition duration-300 hover:border-[#D0D5DD] hover:shadow-[0_4px_8px_-2px_rgba(16,24,40,0.1),0_2px_4px_-2px_rgba(16,24,40,0.06)]"
+                        className="group relative flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-[#E6E3DC] bg-white shadow-[0_2px_10px_rgba(17,16,14,0.04)] transition duration-300 hover:border-[#C8A97E] hover:shadow-[0_20px_36px_-14px_rgba(17,16,14,0.18)]"
                       >
-                        {/* Square image well with hover zoom & slide-up quick action */}
-                        <div className="relative aspect-square w-full overflow-hidden bg-[#F2F4F7]">
+                        {/* Clean gallery image frame */}
+                        <div className="relative aspect-[4/5] w-full overflow-hidden bg-[#F2F0EB]">
                           <SafeImage
                             src={product.imageUrls[0]}
                             alt={product.name}
-                            className="h-full w-full object-cover transition duration-500 ease-out group-hover:scale-105"
+                            className="h-full w-full object-cover transition duration-700 ease-out group-hover:scale-105"
                           />
-                          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-[#101828]/40 via-[#101828]/10 to-transparent opacity-0 transition-opacity duration-300 group-hover:opacity-100" />
 
-                          {/* Slide-up floating quick-action bar matching ecommerce-react ProductCard */}
-                          <div className="absolute inset-x-3 bottom-3 translate-y-2 opacity-0 transition-all duration-300 ease-out group-hover:translate-y-0 group-hover:opacity-100">
-                            {hasVisiblePrice ? (
-                              <button
-                                type="button"
-                                onClick={(e) => handleQuickAdd(e, product)}
-                                className={`flex h-10 w-full items-center justify-center gap-2 rounded-lg text-xs font-semibold text-white shadow-[0_4px_8px_-2px_rgba(16,24,40,0.2)] transition ${
-                                  justAdded
-                                    ? 'bg-[#12B76A]'
-                                    : 'bg-[#465FFF] hover:bg-[#3641F5]'
-                                }`}
-                              >
-                                {justAdded ? (
-                                  <>
-                                    <Check className="h-4 w-4" />
-                                    تمت الإضافة للسلة
-                                  </>
-                                ) : (
-                                  <>
-                                    <ShoppingBag className="h-4 w-4" />
-                                    إضافة سريعة (كارتون)
-                                  </>
-                                )}
-                              </button>
-                            ) : (
-                              <div className="flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-[#101828]/90 text-xs font-semibold text-white backdrop-blur-sm">
-                                {isBranchMode ? (
-                                  <>
-                                    <Eye className="h-4 w-4" />
-                                    عرض التفاصيل والطلب
-                                  </>
-                                ) : (
-                                  <>
-                                    <MessageCircle className="h-4 w-4" />
-                                    استفسار عبر واتساب
-                                  </>
-                                )}
-                              </div>
-                            )}
+                          {/* Subtle gradient & inviting detail cue on hover */}
+                          <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#11100E]/65 via-[#11100E]/10 to-transparent opacity-0 transition-opacity duration-300 group-hover:opacity-100" />
+                          <div className="pointer-events-none absolute inset-x-3 bottom-3 flex translate-y-2 items-center justify-center opacity-0 transition-all duration-300 group-hover:translate-y-0 group-hover:opacity-100">
+                            <span className="inline-flex items-center gap-1.5 rounded-full bg-white/95 px-3.5 py-1.5 text-[11px] font-bold text-[#11100E] shadow-lg backdrop-blur-md">
+                              <Eye className="h-3.5 w-3.5 text-[#8C6D46]" />
+                              عرض التفاصيل الكاملة
+                            </span>
                           </div>
+
+                          {/* Optional compact 3D try-on shortcut */}
+                          {showRoomVisualizer && (
+                            <button
+                              type="button"
+                              aria-label="جرّب هذا السيراميك في غرفتك ثلاثي الأبعاد"
+                              title="جرّب في غرفتك (3D) بمقاسه الحقيقي"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onNavigate(
+                                  `/room-planner?product=${encodeURIComponent(product.id)}${
+                                    isBranchMode && branch
+                                      ? `&branch=${encodeURIComponent(branch.slug)}`
+                                      : ''
+                                  }`
+                                );
+                              }}
+                              className="absolute left-2.5 top-2.5 z-10 inline-flex items-center gap-1 rounded-full border border-[#E8BE78]/70 bg-[#11100E]/82 px-2.5 py-1 text-[10px] font-bold text-[#F5E4C3] backdrop-blur-md transition hover:scale-105 hover:bg-[#C8A97E] hover:text-[#11100E]"
+                            >
+                              <Box className="h-3 w-3" />
+                              <span>3D</span>
+                            </button>
+                          )}
                         </div>
 
-                        {/* Crisp unboxed card metadata */}
-                        <div className="flex flex-1 flex-col justify-between p-4">
-                          <div>
-                            <p className="text-[11px] font-medium text-[#667085]">
-                              {product.origin} · {product.dimensions}
-                            </p>
-                            <h3 className="mt-1 line-clamp-2 text-[15px] font-semibold leading-snug text-[#101828] transition-colors group-hover:text-[#465FFF]">
-                              {product.name}
-                            </h3>
-                            <p className="mt-1 text-[11px] text-[#667085]">
-                              {AVAILABILITY_LABELS[product.availability]}
-                              <span className="mx-1.5 text-[#D0D5DD]">·</span>
-                              <span className="font-mono" dir="ltr">
-                                {product.sqmPerCarton} m²/ctn
-                              </span>
-                            </p>
-                          </div>
-
-                          <div className="mt-4 flex items-end justify-between gap-2 border-t border-[#F2F4F7] pt-3">
-                            {hasVisiblePrice && pricing ? (
-                              <div className="min-w-0">
-                                <span className="block font-mono text-base font-bold tabular-nums text-[#101828]">
-                                  {formatCurrencyAmount(pricing.pricePerMeter, settings.currency)}
-                                  <span className="mr-1 font-sans text-[11px] font-normal text-[#667085]">
-                                    / م²
-                                  </span>
-                                </span>
-                                <span className="block font-mono text-[11px] tabular-nums text-[#667085]">
-                                  كارتون:{' '}
-                                  {formatCurrencyAmount(pricing.pricePerCarton, settings.currency)}
-                                </span>
-                              </div>
-                            ) : (
-                              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#344054]">
-                                {isBranchMode ? (
-                                  'اطلب الآن'
-                                ) : (
-                                  <>
-                                    <MessageCircle className="h-3.5 w-3.5 text-[#465FFF]" />
-                                    اسأل عن السعر
-                                  </>
-                                )}
-                              </span>
-                            )}
-
-                            {hasVisiblePrice ? (
-                              <button
-                                type="button"
-                                aria-label="إضافة إلى السلة"
-                                onClick={(e) => handleQuickAdd(e, product)}
-                                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition sm:hidden ${
-                                  justAdded
-                                    ? 'border-[#12B76A] bg-[#12B76A] text-white'
-                                    : 'border-[#E4E7EC] bg-[#F9FAFB] text-[#101828] hover:border-[#465FFF] hover:bg-[#ECF3FF] hover:text-[#465FFF]'
-                                }`}
-                              >
-                                {justAdded ? (
-                                  <Check className="h-4 w-4" />
-                                ) : (
-                                  <ShoppingBag className="h-4 w-4" />
-                                )}
-                              </button>
-                            ) : (
-                              <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#E4E7EC] bg-[#F9FAFB] text-[#344054] transition group-hover:border-[#465FFF] group-hover:bg-[#ECF3FF] group-hover:text-[#465FFF]">
-                                <ArrowUpLeft className="h-4 w-4" />
-                              </span>
-                            )}
-                          </div>
+                        {/* Ultra-clean product name only outside — full details open inside on tap */}
+                        <div className="flex flex-1 flex-col items-center justify-center px-3 py-3.5 text-center sm:px-4 sm:py-4">
+                          <h3 className="line-clamp-2 text-sm font-bold leading-snug tracking-tight text-[#171717] transition-colors group-hover:text-[#8C6D46] sm:text-[15px]">
+                            {product.name}
+                          </h3>
+                          <span className="mt-1.5 h-0.5 w-6 rounded-full bg-[#E2DFD9] transition-all duration-300 group-hover:w-12 group-hover:bg-[#C8A97E]" />
                         </div>
                       </motion.article>
 
                       {betweenProductsAd && index === 3 && (
-                        <div className="sm:col-span-2 lg:col-span-3 xl:col-span-4">
+                        <div className="col-span-2 md:col-span-3 xl:col-span-4">
                           <AdBanner ad={betweenProductsAd} />
                         </div>
                       )}
@@ -1270,7 +1158,7 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
                   عرض الموقع الجغرافي
                 </a>
               )}
-              {(activeInstagram || activeFacebook || activeCustomLinks.length > 0) && (
+              {(activeInstagram || activeFacebook || activeTiktok || activeYoutube || activeTelegram || activeSnapchat || activeCustomLinks.length > 0) && (
                 <div className="flex flex-wrap items-center gap-4 pt-2">
                   {activeInstagram && (
                     <a
@@ -1290,6 +1178,46 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
                       className="text-[#D8D4CC] underline underline-offset-4 hover:text-white"
                     >
                       فيسبوك
+                    </a>
+                  )}
+                  {activeTiktok && (
+                    <a
+                      href={validateSafeHref(activeTiktok)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[#D8D4CC] underline underline-offset-4 hover:text-white"
+                    >
+                      تيك توك
+                    </a>
+                  )}
+                  {activeYoutube && (
+                    <a
+                      href={validateSafeHref(activeYoutube)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[#D8D4CC] underline underline-offset-4 hover:text-white"
+                    >
+                      يوتيوب
+                    </a>
+                  )}
+                  {activeTelegram && (
+                    <a
+                      href={validateSafeHref(activeTelegram)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[#D8D4CC] underline underline-offset-4 hover:text-white"
+                    >
+                      تليغرام
+                    </a>
+                  )}
+                  {activeSnapchat && (
+                    <a
+                      href={validateSafeHref(activeSnapchat)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[#D8D4CC] underline underline-offset-4 hover:text-white"
+                    >
+                      سناب شات
                     </a>
                   )}
                   {activeCustomLinks.map((lnk, idx) => (
@@ -1323,8 +1251,20 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
           branchSlug={isBranchMode ? branch?.slug ?? null : null}
           branchLabel={branch?.name}
           onClose={() => setSelectedProduct(null)}
-          onAddToCart={isBranchMode ? handleAddBranchToCart : addToCart}
+          onAddToCart={handleAddWithAnimation}
           onRequestBranchOrder={handleRequestBranchOrder}
+          onTryInRoom={
+            showRoomVisualizer
+              ? (prod) => {
+                  setSelectedProduct(null);
+                  onNavigate(
+                    `/room-planner?product=${encodeURIComponent(prod.id)}${
+                      isBranchMode && branch ? `&branch=${encodeURIComponent(branch.slug)}` : ''
+                    }`
+                  );
+                }
+              : undefined
+          }
         />
 
         <CartAndCheckoutDrawer
@@ -1342,8 +1282,44 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
           currency={settings.currency}
           ordersEnabled={settings.ordersEnabled}
           deliveryFee={isBranchMode ? 0 : settings.deliveryFee}
+          deliveryFeesByGovernorate={isBranchMode ? undefined : settings.deliveryFeesByGovernorate}
           whatsappNumber={activeWhatsapp}
         />
+
+        {/* 3D Flying-to-Cart Visual Animation Layer */}
+        <div className="pointer-events-none fixed inset-0 z-[80] overflow-hidden" style={{ perspective: '900px' }}>
+          {flyingItems.map((item) => (
+            <motion.div
+              key={item.id}
+              initial={{
+                x: item.startX,
+                y: item.startY,
+                scale: 1,
+                rotateY: 0,
+                rotateZ: 0,
+                opacity: 1,
+              }}
+              animate={{
+                x: [item.startX, (item.startX + item.endX) / 2, item.endX],
+                y: [item.startY, Math.min(item.startY, item.endY) - 90, item.endY],
+                scale: [1, 1.18, 0.25],
+                rotateY: [0, 180, 360],
+                rotateZ: [0, -14, 18],
+                opacity: [1, 0.95, 0.15],
+              }}
+              transition={{ duration: 0.68, ease: [0.22, 1, 0.36, 1] }}
+              className="fixed left-0 top-0 h-14 w-14 overflow-hidden rounded-xl border-2 border-[#C8A97E] bg-white shadow-[0_14px_30px_rgba(24,24,27,0.35)]"
+            >
+              {item.imgUrl ? (
+                <img src={item.imgUrl} alt="" className="h-full w-full object-cover" />
+              ) : (
+                <div className="flex h-full w-full items-center justify-center bg-[#18181B] text-[#C8A97E]">
+                  <ShoppingBag className="h-6 w-6" />
+                </div>
+              )}
+            </motion.div>
+          ))}
+        </div>
       </div>
     </MotionConfig>
   );

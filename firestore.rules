@@ -374,13 +374,14 @@ service cloud.firestore {
 
     function isValidInvoice(data) {
       return data.keys().hasAll(['invoiceNumber', 'orderId', 'customerName', 'items', 'subtotal', 'discount', 'finalTotal', 'paidAmount', 'remainingAmount', 'createdBy', 'createdAt']) &&
-        data.keys().hasOnly(['invoiceNumber', 'orderId', 'orderNumber', 'customerName', 'customerPhone', 'customerAddress', 'branchId', 'items', 'subtotal', 'discount', 'finalTotal', 'paidAmount', 'remainingAmount', 'createdBy', 'createdAt']) &&
+        data.keys().hasOnly(['invoiceNumber', 'orderId', 'orderNumber', 'customerName', 'customerPhone', 'customerAddress', 'mapLocation', 'branchId', 'items', 'subtotal', 'discount', 'finalTotal', 'paidAmount', 'remainingAmount', 'paymentPlan', 'downPayment', 'installmentCount', 'installmentMonths', 'monthlyInstallment', 'firstDueDate', 'guarantorName', 'guarantorPhone', 'guarantorIdNumber', 'guarantorAddress', 'guarantorWorkplace', 'guarantorNotes', 'paymentHistory', 'createdBy', 'createdAt']) &&
         data.invoiceNumber is string && data.invoiceNumber.size() <= 40 &&
         isValidId(data.orderId) &&
         (!('orderNumber' in data) || (data.orderNumber is string && data.orderNumber.size() <= 40)) &&
         data.customerName is string && data.customerName.size() <= 120 &&
         (!('customerPhone' in data) || (data.customerPhone is string && data.customerPhone.size() <= 32)) &&
         (!('customerAddress' in data) || (data.customerAddress is string && data.customerAddress.size() <= 300)) &&
+        (!('mapLocation' in data) || (data.mapLocation is string && data.mapLocation.size() <= 600)) &&
         (!('branchId' in data) || (data.branchId is string && data.branchId.size() <= 64)) &&
         data.items is list && data.items.size() >= 1 && data.items.size() <= 30 && data.items[0] is map &&
         data.subtotal is number && data.subtotal >= 0 &&
@@ -388,6 +389,19 @@ service cloud.firestore {
         data.finalTotal is number && data.finalTotal >= 0 &&
         data.paidAmount is number && data.paidAmount >= 0 &&
         data.remainingAmount is number &&
+        (!('paymentPlan' in data) || data.paymentPlan in ['full', 'partial', 'credit']) &&
+        (!('downPayment' in data) || (data.downPayment is number && data.downPayment >= 0)) &&
+        (!('installmentCount' in data) || (data.installmentCount is number && data.installmentCount >= 0 && data.installmentCount <= 120)) &&
+        (!('installmentMonths' in data) || (data.installmentMonths is number && data.installmentMonths >= 0 && data.installmentMonths <= 120)) &&
+        (!('monthlyInstallment' in data) || (data.monthlyInstallment is number && data.monthlyInstallment >= 0)) &&
+        (!('firstDueDate' in data) || (data.firstDueDate is string && data.firstDueDate.size() <= 40)) &&
+        (!('guarantorName' in data) || (data.guarantorName is string && data.guarantorName.size() <= 140)) &&
+        (!('guarantorPhone' in data) || (data.guarantorPhone is string && data.guarantorPhone.size() <= 40)) &&
+        (!('guarantorIdNumber' in data) || (data.guarantorIdNumber is string && data.guarantorIdNumber.size() <= 60)) &&
+        (!('guarantorAddress' in data) || (data.guarantorAddress is string && data.guarantorAddress.size() <= 300)) &&
+        (!('guarantorWorkplace' in data) || (data.guarantorWorkplace is string && data.guarantorWorkplace.size() <= 160)) &&
+        (!('guarantorNotes' in data) || (data.guarantorNotes is string && data.guarantorNotes.size() <= 500)) &&
+        (!('paymentHistory' in data) || (data.paymentHistory is list && data.paymentHistory.size() <= 60)) &&
         isValidId(data.createdBy) &&
         data.createdAt is timestamp;
     }
@@ -407,11 +421,13 @@ service cloud.firestore {
 
     function isValidExpense(data) {
       return data.keys().hasAll(['category', 'title', 'amount', 'createdBy', 'createdAt']) &&
-        data.keys().hasOnly(['category', 'title', 'amount', 'note', 'createdBy', 'createdAt']) &&
+        data.keys().hasOnly(['category', 'title', 'amount', 'note', 'employeeName', 'isPaid', 'createdBy', 'createdAt']) &&
         data.category in ['salaries', 'rent', 'transport', 'loading', 'maintenance', 'other'] &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
         data.amount is number && data.amount >= 0 &&
         (!('note' in data) || (data.note is string && data.note.size() <= 400)) &&
+        (!('employeeName' in data) || (data.employeeName is string && data.employeeName.size() <= 120)) &&
+        (!('isPaid' in data) || data.isPaid is bool) &&
         isValidId(data.createdBy) &&
         data.createdAt is timestamp;
     }
@@ -459,7 +475,7 @@ service cloud.firestore {
 
     function isValidSystemSettings(data) {
       return data.keys().hasAll(['storeName', 'whatsappNumber', 'currency', 'showMainStorePrices', 'showProducts', 'ordersEnabled', 'updatedAt']) &&
-        data.keys().hasOnly(['storeName', 'storeTagline', 'description', 'logoUrl', 'accentColor', 'heroTitle', 'heroSubtitle', 'heroImageUrl', 'heroCtaText', 'whatsappNumber', 'phone', 'address', 'workingHours', 'mapUrl', 'instagramUrl', 'facebookUrl', 'currency', 'deliveryFee', 'freeDeliveryThreshold', 'taxPercent', 'invoiceFooterNote', 'lowStockThreshold', 'allowWhatsAppWhenPricesShown', 'deliveryPolicy', 'returnPolicy', 'exchangePolicy', 'showMainStorePrices', 'showProducts', 'adsEnabled', 'ordersEnabled', 'maxBranches', 'catalogVersion', 'pricingVersion', 'updatedAt']) &&
+        data.keys().hasOnly(['storeName', 'storeTagline', 'description', 'logoUrl', 'accentColor', 'heroTitle', 'heroSubtitle', 'heroImageUrl', 'heroCtaText', 'whatsappNumber', 'phone', 'address', 'workingHours', 'mapUrl', 'instagramUrl', 'facebookUrl', 'tiktokUrl', 'youtubeUrl', 'telegramUrl', 'snapchatUrl', 'customLinks', 'currency', 'deliveryFee', 'deliveryFeesByGovernorate', 'freeDeliveryThreshold', 'taxPercent', 'invoiceFooterNote', 'lowStockThreshold', 'allowWhatsAppWhenPricesShown', 'deliveryPolicy', 'returnPolicy', 'exchangePolicy', 'showMainStorePrices', 'showProducts', 'adsEnabled', 'roomVisualizerEnabled', 'ordersEnabled', 'maxBranches', 'catalogVersion', 'pricingVersion', 'updatedAt']) &&
         data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 120 &&
         (!('storeTagline' in data) || (data.storeTagline is string && data.storeTagline.size() <= 220)) &&
         (!('description' in data) || (data.description is string && data.description.size() <= 800)) &&
@@ -476,8 +492,14 @@ service cloud.firestore {
         (!('mapUrl' in data) || isHttpUrl(data.mapUrl)) &&
         (!('instagramUrl' in data) || isHttpUrl(data.instagramUrl)) &&
         (!('facebookUrl' in data) || isHttpUrl(data.facebookUrl)) &&
+        (!('tiktokUrl' in data) || isHttpUrl(data.tiktokUrl)) &&
+        (!('youtubeUrl' in data) || isHttpUrl(data.youtubeUrl)) &&
+        (!('telegramUrl' in data) || isHttpUrl(data.telegramUrl)) &&
+        (!('snapchatUrl' in data) || isHttpUrl(data.snapchatUrl)) &&
+        (!('customLinks' in data) || (data.customLinks is list && data.customLinks.size() <= 8)) &&
         data.currency is string && data.currency.size() <= 10 &&
         (!('deliveryFee' in data) || (data.deliveryFee is number && data.deliveryFee >= 0 && data.deliveryFee <= 10000000)) &&
+        (!('deliveryFeesByGovernorate' in data) || (data.deliveryFeesByGovernorate is map && data.deliveryFeesByGovernorate.keys().size() <= 25)) &&
         (!('freeDeliveryThreshold' in data) || (data.freeDeliveryThreshold is number && data.freeDeliveryThreshold >= 0 && data.freeDeliveryThreshold <= 1000000000)) &&
         (!('taxPercent' in data) || (data.taxPercent is number && data.taxPercent >= 0 && data.taxPercent <= 100)) &&
         (!('invoiceFooterNote' in data) || (data.invoiceFooterNote is string && data.invoiceFooterNote.size() <= 500)) &&
@@ -489,6 +511,7 @@ service cloud.firestore {
         data.showMainStorePrices is bool &&
         data.showProducts is bool &&
         (!('adsEnabled' in data) || data.adsEnabled is bool) &&
+        (!('roomVisualizerEnabled' in data) || data.roomVisualizerEnabled is bool) &&
         data.ordersEnabled is bool &&
         (!('maxBranches' in data) || (data.maxBranches is number && data.maxBranches >= 1 && data.maxBranches <= 500)) &&
         (!('catalogVersion' in data) || (data.catalogVersion is number && data.catalogVersion >= 0)) &&
@@ -582,7 +605,7 @@ service cloud.firestore {
     match /branches/{branchId} {
       allow get: if isValidId(branchId) && (isAdminOrOwner() || (isBranchUser() && myBranchId() == branchId) || (existing().isActive == true));
       allow list: if isAdminOrOwner() || (isBranchUser() && existing().slug == myBranchId()) || existing().isActive == true;
-      allow create: if isValidId(branchId) && isRootOwner() && isValidBranch(incoming()) && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow create: if isValidId(branchId) && (isRootOwner() || hasAdminPerm('canManageBranches')) && isValidBranch(incoming()) && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isValidId(branchId) && isValidBranch(incoming()) && incoming().createdAt == existing().createdAt && incoming().createdBy == existing().createdBy && incoming().updatedAt == request.time && (
         (hasAdminPerm('canManageBranches') && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'ownerName', 'phone', 'city', 'address', 'mapUrl', 'displayLabel', 'storefrontTitle', 'storefrontSubtitle', 'heroImageUrl', 'workingHours', 'instagramUrl', 'facebookUrl', 'customLinks', 'deliveryPolicy', 'exchangePolicy', 'returnPolicy', 'isActive', 'hideAllPrices', 'allowBranchPriceToggle', 'assignedProductIds', 'priceVersion', 'updatedAt'])) ||
         (hasAdminPerm('canManageBranchPricing') && incoming().diff(existing()).affectedKeys().hasOnly(['priceVersion', 'updatedAt'])) ||
@@ -596,10 +619,10 @@ service cloud.firestore {
     // 4. Branch Users (Zero Passwords — Managed Exclusively by Root Owner)
     // ---------------------------------------------------------
     match /branchUsers/{userUid} {
-      allow get: if isValidId(userUid) && (isRootOwner() || (isVerified() && request.auth.uid == userUid));
-      allow list: if isRootOwner();
+      allow get: if isValidId(userUid) && (isRootOwner() || hasAdminPerm('canManageBranches') || (isVerified() && request.auth.uid == userUid));
+      allow list: if isRootOwner() || hasAdminPerm('canManageBranches');
       allow create: if isValidId(userUid) && isValidBranchUser(incoming()) && exists(/databases/$(database)/documents/branches/$(incoming().branchId)) && incoming().createdAt == request.time && incoming().updatedAt == request.time && (
-        (isRootOwner() && incoming().createdBy == request.auth.uid) ||
+        ((isRootOwner() || hasAdminPerm('canManageBranches')) && incoming().createdBy == request.auth.uid) ||
         (
           isVerified() &&
           request.auth.uid == userUid &&
@@ -615,7 +638,7 @@ service cloud.firestore {
           incoming().createdBy == get(/databases/$(database)/documents/pendingInvites/$(incoming().inviteId)).data.createdBy
         )
       );
-      allow update: if isValidId(userUid) && isRootOwner() && isValidBranchUser(incoming()) && incoming().createdAt == existing().createdAt && incoming().createdBy == existing().createdBy && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'branchId', 'isActive', 'updatedAt']);
+      allow update: if isValidId(userUid) && (isRootOwner() || hasAdminPerm('canManageBranches')) && isValidBranchUser(incoming()) && incoming().createdAt == existing().createdAt && incoming().createdBy == existing().createdBy && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'branchId', 'isActive', 'updatedAt']);
       allow delete: if isValidId(userUid) && isRootOwner();
     }
 
@@ -786,7 +809,7 @@ service cloud.firestore {
       allow get: if isValidId(invoiceId) && isAdminOrOwner();
       allow list: if isAdminOrOwner();
       allow create: if isValidId(invoiceId) && isAdminOrOwner() && isValidInvoice(incoming()) && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time;
-      allow update: if isValidId(invoiceId) && isAdminOrOwner() && isValidInvoice(incoming()) && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['paidAmount', 'remainingAmount']);
+      allow update: if isValidId(invoiceId) && isAdminOrOwner() && isValidInvoice(incoming()) && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['paidAmount', 'remainingAmount', 'paymentHistory', 'firstDueDate', 'guarantorName', 'guarantorPhone', 'guarantorIdNumber', 'guarantorAddress', 'guarantorWorkplace', 'guarantorNotes']);
       allow delete: if false;
     }
 
@@ -801,7 +824,7 @@ service cloud.firestore {
       allow get: if isValidId(expenseId) && isAdminOrOwner();
       allow list: if isAdminOrOwner();
       allow create: if isValidId(expenseId) && isAdminOrOwner() && isValidExpense(incoming()) && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time;
-      allow update: if isValidId(expenseId) && isAdminOrOwner() && isValidExpense(incoming()) && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['category', 'title', 'amount', 'note']);
+      allow update: if isValidId(expenseId) && isAdminOrOwner() && isValidExpense(incoming()) && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['category', 'title', 'amount', 'note', 'employeeName', 'isPaid']);
       allow delete: if isValidId(expenseId) && isRootOwner();
     }
 
@@ -844,7 +867,13 @@ service cloud.firestore {
           isRootOwner() ||
           (
             isMainAdmin() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['deliveryFee', 'lowStockThreshold', 'invoiceFooterNote', 'description', 'deliveryPolicy', 'returnPolicy', 'exchangePolicy', 'catalogVersion', 'pricingVersion', 'updatedAt'])
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['deliveryFee', 'deliveryFeesByGovernorate', 'lowStockThreshold', 'invoiceFooterNote', 'description', 'deliveryPolicy', 'returnPolicy', 'exchangePolicy', 'instagramUrl', 'facebookUrl', 'tiktokUrl', 'youtubeUrl', 'telegramUrl', 'snapchatUrl', 'customLinks', 'catalogVersion', 'pricingVersion', 'updatedAt']) ||
+              (
+                hasAdminPerm('canUseRoomVisualizer') &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['roomVisualizerEnabled', 'updatedAt'])
+              )
+            )
           )
         );
       allow delete: if false;

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowLeft,
@@ -46,6 +46,7 @@ interface CartAndCheckoutDrawerProps {
   currency?: string;
   ordersEnabled: boolean;
   deliveryFee?: number;
+  deliveryFeesByGovernorate?: Record<string, number>;
   whatsappNumber?: string;
 }
 
@@ -79,6 +80,7 @@ export function CartAndCheckoutDrawer({
   currency = 'IQD',
   ordersEnabled,
   deliveryFee = 0,
+  deliveryFeesByGovernorate,
   whatsappNumber,
 }: CartAndCheckoutDrawerProps) {
   const initialMode: ViewMode = sourceType === 'branch' && !showPrices ? 'checkout' : 'drawer';
@@ -89,6 +91,8 @@ export function CartAndCheckoutDrawer({
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
+  const fullCartOverlayRef = useRef<HTMLDivElement>(null);
+  const checkoutOverlayRef = useRef<HTMLDivElement>(null);
 
   // Order form fields (100% preserved from existing schema)
   const [customerName, setCustomerName] = useState('');
@@ -129,6 +133,16 @@ export function CartAndCheckoutDrawer({
     };
   }, [open]);
 
+  // Always start at the top when switching between cart views or checkout steps
+  useEffect(() => {
+    if (!open) return;
+    if (viewMode === 'full_cart') {
+      fullCartOverlayRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    } else if (viewMode === 'checkout') {
+      checkoutOverlayRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, [open, viewMode, checkoutStep]);
+
   const computedItems = useMemo<OrderLineItem[]>(() => {
     return cart.map((item) => {
       const hasItemPrice = showPrices && item.pricing && item.pricing.pricePerMeter > 0;
@@ -159,12 +173,21 @@ export function CartAndCheckoutDrawer({
     [computedItems, showPrices]
   );
 
+  const governorateDeliveryFee = useMemo(() => {
+    const custom = deliveryFeesByGovernorate?.[governorate];
+    if (typeof custom === 'number' && Number.isFinite(custom) && custom >= 0) {
+      return custom;
+    }
+    return Math.max(0, Number(deliveryFee || 0));
+  }, [deliveryFeesByGovernorate, governorate, deliveryFee]);
+
   const effectiveDeliveryFee = useMemo(() => {
-    if (!showPrices || deliveryMethod !== 'delivery' || deliveryFee <= 0 || subtotal <= 0) return 0;
-    return deliveryFee;
-  }, [showPrices, deliveryMethod, deliveryFee, subtotal]);
+    if (deliveryMethod !== 'delivery') return 0;
+    return governorateDeliveryFee;
+  }, [deliveryMethod, governorateDeliveryFee]);
 
   const finalTotal = Math.max(0, subtotal - discountAmount);
+  const grandTotalWithDelivery = finalTotal + (showPrices && subtotal > 0 ? effectiveDeliveryFee : 0);
 
   const handleApplyPromo = async () => {
     if (!showPrices || sourceType !== 'main_store') return;
@@ -237,9 +260,11 @@ export function CartAndCheckoutDrawer({
       const isBranch = sourceType === 'branch';
 
       const deliveryNote =
-        effectiveDeliveryFee > 0
-          ? `[أجور توصيل تقديرية: ${formatCurrencyAmount(effectiveDeliveryFee, currency)}]`
-          : '';
+        deliveryMethod === 'delivery'
+          ? effectiveDeliveryFee > 0
+            ? `[أجور التوصيل إلى ${governorate}: ${formatCurrencyAmount(effectiveDeliveryFee, currency)}]`
+            : `[توصيل إلى ${governorate}]`
+          : '[استلام من المعرض]';
       const combinedNotes = [notes.trim(), deliveryNote].filter(Boolean).join(' ').slice(0, 600);
 
       await setDoc(doc(db, 'orders', orderId), {
@@ -355,18 +380,25 @@ export function CartAndCheckoutDrawer({
           </span>
         </div>
       )}
-      {effectiveDeliveryFee > 0 && (
-        <div className="flex items-center justify-between text-xs text-[#667085]">
-          <span>أجور توصيل تقديرية (خارج الفاتورة)</span>
-          <span className="font-mono tabular-nums">
-            {formatCurrencyAmount(effectiveDeliveryFee, currency)}
+      {deliveryMethod === 'delivery' && (
+        <div className="flex items-center justify-between text-xs text-[#475467]">
+          <span>أجور التوصيل ({governorate})</span>
+          <span className="font-mono font-semibold tabular-nums text-[#101828]">
+            {effectiveDeliveryFee > 0
+              ? formatCurrencyAmount(effectiveDeliveryFee, currency)
+              : 'مجاني / حسب الاتفاق'}
           </span>
         </div>
       )}
       <div className="flex items-center justify-between border-t border-[#E4E7EC] pt-3">
-        <span className="text-base font-bold text-[#101828]">الإجمالي النهائي</span>
+        <span className="text-base font-bold text-[#101828]">
+          {effectiveDeliveryFee > 0 ? 'الإجمالي مع التوصيل' : 'الإجمالي النهائي'}
+        </span>
         <span className="font-mono text-lg font-bold tabular-nums text-[#101828]">
-          {formatCurrencyAmount(finalTotal, currency)}
+          {formatCurrencyAmount(
+            effectiveDeliveryFee > 0 ? grandTotalWithDelivery : finalTotal,
+            currency
+          )}
         </span>
       </div>
     </div>
@@ -488,8 +520,9 @@ export function CartAndCheckoutDrawer({
                                 <QuantityStepper
                                   size="sm"
                                   value={item.quantity}
-                                  min={1}
-                                  step={item.saleUnit === 'sqm' ? 0.5 : 1}
+                                  min={item.saleUnit === 'sqm' ? 0.1 : 1}
+                                  step={item.saleUnit === 'sqm' ? 0.25 : 1}
+                                  allowDecimal={item.saleUnit === 'sqm'}
                                   unitLabel={SALE_UNIT_LABELS[item.saleUnit]}
                                   allowZero
                                   onChange={(next) =>
@@ -545,6 +578,7 @@ export function CartAndCheckoutDrawer({
           {/* 2. FULL-PAGE CART VIEW (CartPage.tsx DNA) */}
           {viewMode === 'full_cart' && (
             <motion.div
+              ref={fullCartOverlayRef}
               key="overlay-full-cart"
               initial={{ opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
@@ -687,8 +721,9 @@ export function CartAndCheckoutDrawer({
                                 <div className="flex items-center justify-between gap-4 border-t border-[#F2F4F7] pt-3 sm:flex-col sm:items-end sm:border-t-0 sm:pt-0">
                                   <QuantityStepper
                                     value={item.quantity}
-                                    min={1}
-                                    step={item.saleUnit === 'sqm' ? 0.5 : 1}
+                                    min={item.saleUnit === 'sqm' ? 0.1 : 1}
+                                    step={item.saleUnit === 'sqm' ? 0.25 : 1}
+                                    allowDecimal={item.saleUnit === 'sqm'}
                                     unitLabel={SALE_UNIT_LABELS[item.saleUnit]}
                                     allowZero
                                     onChange={(next) =>
@@ -752,6 +787,7 @@ export function CartAndCheckoutDrawer({
           {/* 3. MULTI-STEP CHECKOUT WIZARD (CheckoutPage.tsx DNA) */}
           {viewMode === 'checkout' && (
             <motion.div
+              ref={checkoutOverlayRef}
               key="overlay-checkout"
               initial={{ opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
@@ -920,10 +956,39 @@ export function CartAndCheckoutDrawer({
                                 onChange={(e) => setGovernorate(e.target.value)}
                                 className={inputClass}
                               >
-                                {IRAQI_GOVERNORATES.map((g) => (
-                                  <option key={g} value={g}>{g}</option>
-                                ))}
+                                {IRAQI_GOVERNORATES.map((g) => {
+                                  const govFee =
+                                    typeof deliveryFeesByGovernorate?.[g] === 'number'
+                                      ? deliveryFeesByGovernorate[g]
+                                      : deliveryFee > 0
+                                      ? deliveryFee
+                                      : null;
+                                  return (
+                                    <option key={g} value={g}>
+                                      {g}
+                                      {govFee !== null
+                                        ? govFee === 0
+                                          ? ' — توصيل مجاني'
+                                          : ` — توصيل: ${formatCurrencyAmount(govFee, currency)}`
+                                        : ''}
+                                    </option>
+                                  );
+                                })}
                               </select>
+                              <div className="mt-1.5 flex items-center justify-between rounded-lg border border-[#C7D7FE] bg-[#EEF4FF] px-3 py-1.5 text-[11px] font-semibold text-[#1D2939]">
+                                <span className="flex items-center gap-1.5">
+                                  <Truck className="h-3.5 w-3.5 text-[#465FFF]" />
+                                  سعر التوصيل إلى {governorate}:
+                                </span>
+                                <span className="font-mono font-bold text-[#465FFF]">
+                                  {governorateDeliveryFee > 0
+                                    ? formatCurrencyAmount(governorateDeliveryFee, currency)
+                                    : typeof deliveryFeesByGovernorate?.[governorate] === 'number' &&
+                                      deliveryFeesByGovernorate[governorate] === 0
+                                    ? 'مجاني'
+                                    : 'حسب الاتفاق'}
+                                </span>
+                              </div>
                             </div>
                             <div>
                               <label className="mb-1.5 block text-xs font-semibold text-[#344054]">
@@ -1002,10 +1067,13 @@ export function CartAndCheckoutDrawer({
                               {[
                                 {
                                   id: 'delivery' as const,
-                                  label: 'توصيل للموقع',
+                                  label: `توصيل إلى ${governorate}`,
                                   sub:
-                                    effectiveDeliveryFee > 0
-                                      ? `أجور تقديرية: ${formatCurrencyAmount(effectiveDeliveryFee, currency)}`
+                                    governorateDeliveryFee > 0
+                                      ? `أجور التوصيل: ${formatCurrencyAmount(governorateDeliveryFee, currency)}`
+                                      : typeof deliveryFeesByGovernorate?.[governorate] === 'number' &&
+                                        deliveryFeesByGovernorate[governorate] === 0
+                                      ? 'توصيل مجاني لهذه المحافظة'
                                       : 'حسب الاتفاق / موقع المشروع',
                                   icon: Truck,
                                 },

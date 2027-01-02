@@ -142,12 +142,25 @@ export function BarcodeScannerModal({
   const [posCart, setPosCart] = useState<PosCartItem[]>([]);
   const [custName, setCustName] = useState('عميل المعرض (طلب مباشر)');
   const [custPhone, setCustPhone] = useState('');
+  const [custAltPhone, setCustAltPhone] = useState('');
   const [custGov, setCustGov] = useState<string>(IRAQI_GOVERNORATES[0]);
+  const [custDistrict, setCustDistrict] = useState('');
+  const [custArea, setCustArea] = useState('');
+  const [custAddress, setCustAddress] = useState('');
+  const [custMapLocation, setCustMapLocation] = useState('');
   const [deliveryMethod, setDeliveryMethod] = useState<'pickup' | 'delivery'>('pickup');
   const [paymentMethod, setPaymentMethod] = useState<'showroom_cash' | 'cash_on_delivery' | 'bank_transfer'>('showroom_cash');
   const [paymentPlan, setPaymentPlan] = useState<PaymentPlanMode>('full');
   const [paidAmountInput, setPaidAmountInput] = useState<number>(0);
-  const [installmentCount, setInstallmentCount] = useState<number>(3);
+  const [installmentCount, setInstallmentCount] = useState<number>(6);
+  const [installmentMonths, setInstallmentMonths] = useState<number>(6);
+  const [firstDueDate, setFirstDueDate] = useState<string>('');
+  const [guarantorName, setGuarantorName] = useState('');
+  const [guarantorPhone, setGuarantorPhone] = useState('');
+  const [guarantorIdNumber, setGuarantorIdNumber] = useState('');
+  const [guarantorAddress, setGuarantorAddress] = useState('');
+  const [guarantorWorkplace, setGuarantorWorkplace] = useState('');
+  const [guarantorNotes, setGuarantorNotes] = useState('');
   const [discountAmount, setDiscountAmount] = useState<number>(0);
   const [orderNotes, setOrderNotes] = useState('');
   const [deductNow, setDeductNow] = useState(true);
@@ -440,7 +453,6 @@ export function BarcodeScannerModal({
 
   const resolvedPaidAmount = useMemo(() => {
     if (paymentPlan === 'full') return posFinalTotal;
-    if (paymentPlan === 'credit') return 0;
     return Math.max(0, Math.min(posFinalTotal, paidAmountInput));
   }, [paymentPlan, posFinalTotal, paidAmountInput]);
 
@@ -482,8 +494,8 @@ export function BarcodeScannerModal({
         paymentPlan === 'full'
           ? 'الدفع: مدفوع بالكامل.'
           : paymentPlan === 'partial'
-          ? `الدفع: واصل ${formatCurrencyAmount(resolvedPaidAmount, currency)} · المتبقي ${formatCurrencyAmount(resolvedRemainingAmount, currency)} (${installmentCount} أقساط ≈ ${formatCurrencyAmount(perInstallmentAmount, currency)}).`
-          : `الدفع: آجل / أقساط بالكامل (${installmentCount} أقساط ≈ ${formatCurrencyAmount(perInstallmentAmount, currency)}).`;
+          ? `الدفع: واصل ${formatCurrencyAmount(resolvedPaidAmount, currency)} · المتبقي ${formatCurrencyAmount(resolvedRemainingAmount, currency)}.`
+          : `الدفع: أقساط (دفعة أولى ${formatCurrencyAmount(resolvedPaidAmount, currency)} · المتبقي ${formatCurrencyAmount(resolvedRemainingAmount, currency)} · ${installmentCount} أقساط على ${installmentMonths} أشهر ≈ ${formatCurrencyAmount(perInstallmentAmount, currency)}/قسط${firstDueDate ? ` · أول قسط: ${firstDueDate}` : ''}${guarantorName.trim() ? ` · الكفيل: ${guarantorName.trim()}` : ''}).`;
 
       const combinedNotes = [
         'طلب نقطة بيع مباشر (باركود)',
@@ -500,12 +512,14 @@ export function BarcodeScannerModal({
         branchId: 'main_store',
         customerName: custName.trim() || 'عميل المعرض',
         phone: custPhone.trim(),
-        altPhone: '',
+        altPhone: custAltPhone.trim(),
         governorate: custGov,
-        district: '',
-        area: '',
-        address: deliveryMethod === 'pickup' ? 'استلام من المعرض (نقطة بيع)' : 'توصيل للموقع (نقطة بيع)',
-        mapLocation: '',
+        district: custDistrict.trim(),
+        area: custArea.trim(),
+        address:
+          custAddress.trim() ||
+          (deliveryMethod === 'pickup' ? 'استلام من المعرض (نقطة بيع)' : 'توصيل للموقع (نقطة بيع)'),
+        mapLocation: custMapLocation.trim(),
         deliveryMethod,
         paymentMethod,
         discountCode: '',
@@ -535,7 +549,7 @@ export function BarcodeScannerModal({
         await updateOrderStatusWithTransaction({
           order: orderObj,
           toStatus: 'confirmed',
-          note: 'تأكيد وخصم مخزون تلقائي من طلب الباركود المباشر',
+          note: 'تأكيد وخصم مخزن تلقائي من طلب الباركود المباشر',
           warehouseId: whId,
           productsMap,
           deductInventory: true,
@@ -550,6 +564,18 @@ export function BarcodeScannerModal({
           paidAmount: resolvedPaidAmount,
           cogsEstimate: 0,
           actorRole,
+          paymentPlan,
+          downPayment: paymentPlan === 'credit' ? resolvedPaidAmount : undefined,
+          installmentCount: paymentPlan === 'credit' ? installmentCount : undefined,
+          installmentMonths: paymentPlan === 'credit' ? installmentMonths : undefined,
+          monthlyInstallment: paymentPlan === 'credit' ? perInstallmentAmount : undefined,
+          firstDueDate: paymentPlan === 'credit' ? firstDueDate : undefined,
+          guarantorName: paymentPlan === 'credit' ? guarantorName : undefined,
+          guarantorPhone: paymentPlan === 'credit' ? guarantorPhone : undefined,
+          guarantorIdNumber: paymentPlan === 'credit' ? guarantorIdNumber : undefined,
+          guarantorAddress: paymentPlan === 'credit' ? guarantorAddress : undefined,
+          guarantorWorkplace: paymentPlan === 'credit' ? guarantorWorkplace : undefined,
+          guarantorNotes: paymentPlan === 'credit' ? guarantorNotes : undefined,
         });
         generatedInvoice = {
           id: invId,
@@ -558,7 +584,10 @@ export function BarcodeScannerModal({
           orderNumber,
           customerName: orderObj.customerName,
           customerPhone: orderObj.phone,
-          customerAddress: orderObj.address,
+          customerAddress: [orderObj.governorate, orderObj.district, orderObj.area, orderObj.address]
+            .filter(Boolean)
+            .join(' - '),
+          mapLocation: orderObj.mapLocation,
           branchId: orderObj.branchId,
           items: cleanItems,
           subtotal: posSubtotal,
@@ -566,6 +595,18 @@ export function BarcodeScannerModal({
           finalTotal: posFinalTotal,
           paidAmount: resolvedPaidAmount,
           remainingAmount: resolvedRemainingAmount,
+          paymentPlan,
+          downPayment: paymentPlan === 'credit' ? resolvedPaidAmount : undefined,
+          installmentCount: paymentPlan === 'credit' ? installmentCount : undefined,
+          installmentMonths: paymentPlan === 'credit' ? installmentMonths : undefined,
+          monthlyInstallment: paymentPlan === 'credit' ? perInstallmentAmount : undefined,
+          firstDueDate: paymentPlan === 'credit' ? firstDueDate : undefined,
+          guarantorName: paymentPlan === 'credit' ? guarantorName : undefined,
+          guarantorPhone: paymentPlan === 'credit' ? guarantorPhone : undefined,
+          guarantorIdNumber: paymentPlan === 'credit' ? guarantorIdNumber : undefined,
+          guarantorAddress: paymentPlan === 'credit' ? guarantorAddress : undefined,
+          guarantorWorkplace: paymentPlan === 'credit' ? guarantorWorkplace : undefined,
+          guarantorNotes: paymentPlan === 'credit' ? guarantorNotes : undefined,
           createdBy: actorRole,
         };
       }
@@ -575,9 +616,21 @@ export function BarcodeScannerModal({
       setCreatedInvoiceObj(generatedInvoice);
       setPosCart([]);
       setCustPhone('');
+      setCustAltPhone('');
+      setCustDistrict('');
+      setCustArea('');
+      setCustAddress('');
+      setCustMapLocation('');
       setDiscountAmount(0);
       setOrderNotes('');
       setPaidAmountInput(0);
+      setFirstDueDate('');
+      setGuarantorName('');
+      setGuarantorPhone('');
+      setGuarantorIdNumber('');
+      setGuarantorAddress('');
+      setGuarantorWorkplace('');
+      setGuarantorNotes('');
       setPaymentPlan('full');
       await onCompleted(`تم إنشاء الطلب المباشر ${orderNumber} بنجاح.`);
     } catch (err) {
@@ -894,7 +947,7 @@ export function BarcodeScannerModal({
                             className="h-9 rounded-lg border border-[#E4E4E7] bg-white px-2.5 text-xs"
                           >
                             {warehouses.length === 0 ? (
-                              <option value="main_warehouse">المستودع الرئيسي</option>
+                              <option value="main_warehouse">المخزن الرئيسي</option>
                             ) : (
                               warehouses.map((w) => (
                                 <option key={w.id} value={w.id}>{w.name}</option>
@@ -1058,7 +1111,7 @@ export function BarcodeScannerModal({
                       )}
                     </div>
 
-                    {/* Customer Details */}
+                    {/* Complete Customer & Delivery Details */}
                     <div className="space-y-2 border-t border-[#E4E4E7] pt-3">
                       <input
                         required
@@ -1076,16 +1129,53 @@ export function BarcodeScannerModal({
                           dir="ltr"
                           className="h-9 w-full rounded-lg border border-[#E4E4E7] px-3 font-mono text-xs focus:border-[#18181B] focus:outline-none"
                         />
+                        <input
+                          placeholder="هاتف بديل (اختياري)"
+                          value={custAltPhone}
+                          onChange={(e) => setCustAltPhone(e.target.value)}
+                          dir="ltr"
+                          className="h-9 w-full rounded-lg border border-[#E4E4E7] px-3 font-mono text-xs focus:border-[#18181B] focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2">
                         <select
                           value={custGov}
                           onChange={(e) => setCustGov(e.target.value)}
-                          className="h-9 w-full rounded-lg border border-[#E4E4E7] bg-white px-2 text-xs"
+                          className="h-9 rounded-lg border border-[#E4E4E7] bg-white px-2 text-xs"
                         >
                           {IRAQI_GOVERNORATES.map((g) => (
                             <option key={g} value={g}>{g}</option>
                           ))}
                         </select>
+                        <input
+                          placeholder="القضاء"
+                          value={custDistrict}
+                          onChange={(e) => setCustDistrict(e.target.value)}
+                          className="h-9 rounded-lg border border-[#E4E4E7] px-2.5 text-xs focus:border-[#18181B] focus:outline-none"
+                        />
+                        <input
+                          placeholder="المنطقة / الحي"
+                          value={custArea}
+                          onChange={(e) => setCustArea(e.target.value)}
+                          className="h-9 rounded-lg border border-[#E4E4E7] px-2.5 text-xs focus:border-[#18181B] focus:outline-none"
+                        />
                       </div>
+
+                      <input
+                        placeholder="العنوان التفصيلي (الشارع، أقرب نقطة دالة)"
+                        value={custAddress}
+                        onChange={(e) => setCustAddress(e.target.value)}
+                        className="h-9 w-full rounded-lg border border-[#E4E4E7] px-3 text-xs focus:border-[#18181B] focus:outline-none"
+                      />
+
+                      <input
+                        placeholder="رابط اللوكيشن Google Maps (اختياري)"
+                        value={custMapLocation}
+                        onChange={(e) => setCustMapLocation(e.target.value)}
+                        dir="ltr"
+                        className="h-9 w-full rounded-lg border border-[#E4E4E7] px-3 font-mono text-[11px] focus:border-[#18181B] focus:outline-none"
+                      />
 
                       <div className="grid grid-cols-2 gap-2">
                         <select
@@ -1108,7 +1198,7 @@ export function BarcodeScannerModal({
                       </div>
 
                       {/* Full / Partial / Installment Payment Plan */}
-                      <div className="rounded-lg border border-[#E4E4E7] bg-[#FAFAFA] p-2.5 space-y-2">
+                      <div className="space-y-2 rounded-lg border border-[#E4E4E7] bg-[#FAFAFA] p-2.5">
                         <p className="text-[11px] font-semibold text-[#3F3F46]">حالة التسديد / الأقساط</p>
                         <div className="grid grid-cols-3 gap-1">
                           {[
@@ -1123,6 +1213,8 @@ export function BarcodeScannerModal({
                                 setPaymentPlan(opt.id);
                                 if (opt.id === 'partial' && paidAmountInput === 0 && posFinalTotal > 0) {
                                   setPaidAmountInput(Math.round(posFinalTotal * 0.5));
+                                } else if (opt.id === 'credit' && paidAmountInput >= posFinalTotal) {
+                                  setPaidAmountInput(0);
                                 }
                               }}
                               className={`h-8 rounded-md border text-[11px] font-medium transition ${
@@ -1136,8 +1228,11 @@ export function BarcodeScannerModal({
                           ))}
                         </div>
 
-                        {paymentPlan === 'partial' && (
+                        {(paymentPlan === 'partial' || paymentPlan === 'credit') && (
                           <div className="space-y-1.5">
+                            <label className="block text-[10px] font-medium text-[#52525B]">
+                              {paymentPlan === 'credit' ? 'الدفعة الأولى (الواصل الآن)' : 'المبلغ الواصل الآن'}
+                            </label>
                             <div className="flex gap-1.5">
                               <input
                                 type="number"
@@ -1145,10 +1240,10 @@ export function BarcodeScannerModal({
                                 max={posFinalTotal}
                                 value={numInputValue(paidAmountInput)}
                                 onChange={(e) => setPaidAmountInput(Math.max(0, Math.min(posFinalTotal, parseNumInput(e.target.value))))}
-                                placeholder="المبلغ الواصل الآن"
+                                placeholder="0"
                                 className="h-8 flex-1 rounded-md border border-[#E4E4E7] bg-white px-2.5 font-mono text-xs"
                               />
-                              {[25, 50, 75].map((pct) => (
+                              {[0, 25, 50, 75].map((pct) => (
                                 <button
                                   key={pct}
                                   type="button"
@@ -1162,29 +1257,99 @@ export function BarcodeScannerModal({
                           </div>
                         )}
 
-                        {(paymentPlan === 'partial' || paymentPlan === 'credit') && (
-                          <div className="flex items-center justify-between gap-2 text-[11px] text-[#52525B]">
-                            <span>عدد الأقساط:</span>
-                            <select
-                              value={installmentCount}
-                              onChange={(e) => setInstallmentCount(Number(e.target.value))}
-                              className="h-7 rounded border border-[#E4E4E7] bg-white px-2 font-mono text-[11px]"
-                            >
-                              {[2, 3, 4, 6, 10, 12].map((n) => (
-                                <option key={n} value={n}>{n} أقساط</option>
-                              ))}
-                            </select>
-                            <span className="font-mono font-semibold text-[#09090B]">
-                              ≈ {formatCurrencyAmount(perInstallmentAmount, currency)}/قسط
-                            </span>
+                        {paymentPlan === 'credit' && (
+                          <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50/60 p-2.5">
+                            <div className="grid grid-cols-2 gap-2">
+                              <div>
+                                <label className="mb-0.5 block text-[10px] font-medium text-amber-900">عدد الأقساط (مقسّم على كم مرة)</label>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={120}
+                                  value={installmentCount}
+                                  onChange={(e) => setInstallmentCount(Math.max(1, parseNumInput(e.target.value)))}
+                                  className="h-8 w-full rounded-md border border-amber-300 bg-white px-2 font-mono text-xs"
+                                />
+                              </div>
+                              <div>
+                                <label className="mb-0.5 block text-[10px] font-medium text-amber-900">المدة (عدد الأشهر)</label>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={120}
+                                  value={installmentMonths}
+                                  onChange={(e) => setInstallmentMonths(Math.max(1, parseNumInput(e.target.value)))}
+                                  className="h-8 w-full rounded-md border border-amber-300 bg-white px-2 font-mono text-xs"
+                                />
+                              </div>
+                            </div>
+
+                            <div className="flex items-center justify-between rounded-md bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#09090B]">
+                              <span>قيمة كل قسط:</span>
+                              <span className="font-mono text-amber-800">{formatCurrencyAmount(perInstallmentAmount, currency)}</span>
+                            </div>
+
+                            <div>
+                              <label className="mb-0.5 block text-[10px] font-medium text-amber-900">موعد أول قسط</label>
+                              <input
+                                type="date"
+                                value={firstDueDate}
+                                onChange={(e) => setFirstDueDate(e.target.value)}
+                                className="h-8 w-full rounded-md border border-amber-300 bg-white px-2 font-mono text-xs"
+                              />
+                            </div>
+
+                            <div className="space-y-1.5 border-t border-amber-200 pt-2">
+                              <p className="text-[10px] font-bold text-amber-900">بيانات الكفيل القانوني (حسب العرف العراقي — اختياري)</p>
+                              <div className="grid grid-cols-2 gap-1.5">
+                                <input
+                                  placeholder="اسم الكفيل الرباعي"
+                                  value={guarantorName}
+                                  onChange={(e) => setGuarantorName(e.target.value)}
+                                  className="h-8 rounded-md border border-[#E4E4E7] bg-white px-2 text-[11px]"
+                                />
+                                <input
+                                  placeholder="هاتف الكفيل"
+                                  value={guarantorPhone}
+                                  onChange={(e) => setGuarantorPhone(e.target.value)}
+                                  dir="ltr"
+                                  className="h-8 rounded-md border border-[#E4E4E7] bg-white px-2 font-mono text-[11px]"
+                                />
+                                <input
+                                  placeholder="رقم البطاقة الموحدة / الهوية"
+                                  value={guarantorIdNumber}
+                                  onChange={(e) => setGuarantorIdNumber(e.target.value)}
+                                  dir="ltr"
+                                  className="h-8 rounded-md border border-[#E4E4E7] bg-white px-2 font-mono text-[11px]"
+                                />
+                                <input
+                                  placeholder="جهة العمل / الوظيفة"
+                                  value={guarantorWorkplace}
+                                  onChange={(e) => setGuarantorWorkplace(e.target.value)}
+                                  className="h-8 rounded-md border border-[#E4E4E7] bg-white px-2 text-[11px]"
+                                />
+                              </div>
+                              <input
+                                placeholder="عنوان سكن الكفيل"
+                                value={guarantorAddress}
+                                onChange={(e) => setGuarantorAddress(e.target.value)}
+                                className="h-8 w-full rounded-md border border-[#E4E4E7] bg-white px-2 text-[11px]"
+                              />
+                              <input
+                                placeholder="ملاحظات التعهد / الكفالة"
+                                value={guarantorNotes}
+                                onChange={(e) => setGuarantorNotes(e.target.value)}
+                                className="h-8 w-full rounded-md border border-[#E4E4E7] bg-white px-2 text-[11px]"
+                              />
+                            </div>
                           </div>
                         )}
 
                         <div className="flex items-center justify-between border-t border-[#E4E4E7] pt-1.5 text-[11px]">
-                          <span className="text-emerald-700 font-medium">
+                          <span className="font-medium text-emerald-700">
                             الواصل: <span className="font-mono tabular-nums">{formatCurrencyAmount(resolvedPaidAmount, currency)}</span>
                           </span>
-                          <span className={resolvedRemainingAmount > 0 ? 'text-amber-700 font-medium' : 'text-[#71717A]'}>
+                          <span className={resolvedRemainingAmount > 0 ? 'font-medium text-amber-700' : 'text-[#71717A]'}>
                             المتبقي: <span className="font-mono tabular-nums">{formatCurrencyAmount(resolvedRemainingAmount, currency)}</span>
                           </span>
                         </div>
@@ -1203,7 +1368,7 @@ export function BarcodeScannerModal({
                         <input
                           value={orderNotes}
                           onChange={(e) => setOrderNotes(e.target.value)}
-                          placeholder="ملاحظة / موعد قسط"
+                          placeholder="ملاحظات التوصيل / الطلب"
                           className="h-8 rounded-lg border border-[#E4E4E7] px-2.5 text-xs"
                         />
                       </div>
@@ -1211,7 +1376,7 @@ export function BarcodeScannerModal({
                       <div className="flex flex-wrap gap-3 pt-0.5 text-[11px] text-[#3F3F46]">
                         <label className="flex items-center gap-1.5">
                           <input type="checkbox" checked={deductNow} onChange={(e) => setDeductNow(e.target.checked)} className="accent-[#18181B]" />
-                          خصم من المخزون فوراً
+                          خصم من المخزن فوراً
                         </label>
                         <label className="flex items-center gap-1.5">
                           <input type="checkbox" checked={issueInvNow} onChange={(e) => setIssueInvNow(e.target.checked)} className="accent-[#18181B]" />

@@ -28,6 +28,9 @@ const DEFAULT_ROOT_PERMS: AdminPermissions = {
   canManageOrders: true,
   canManageAds: true,
   canManageSettings: true,
+  canManageDebts: true,
+  canUseRoomVisualizer: true,
+  canViewQuotaStats: true,
 };
 
 const VAULT_SESSION_KEY = 'root_vault_session_token';
@@ -58,6 +61,9 @@ const EMPTY_PERMS: AdminPermissions = {
   canManageOrders: false,
   canManageAds: false,
   canManageSettings: false,
+  canManageDebts: false,
+  canUseRoomVisualizer: false,
+  canViewQuotaStats: false,
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
