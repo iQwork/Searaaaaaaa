@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>قصر السيراميك</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=El+Messiri:wght@700&family=Tajawal:wght@400;700&display=swap">
+<style>
+body{margin:0}a{color:#E8B768}a:hover{color:#fff}
+.h{font-family:'El Messiri',serif}
+.b{cursor:pointer;border:0;border-radius:999px;font:700 17px Tajawal,sans-serif;padding:14px 26px;background:#E8B768;color:#0B1633;transition:transform .2s}
+.b:hover{transform:translateY(-3px)}
+.w{display:inline-block;animation:rise 1s cubic-bezier(.2,.9,.2,1) both}
+@keyframes rise{from{opacity:0;transform:perspective(600px) translateY(80px) rotateX(-90deg)}}
+.cy{display:block;height:1.4em;overflow:hidden;color:#E8B768}
+.cy>span{display:block;animation:cy 9s cubic-bezier(.7,0,.2,1) infinite}
+.cy b{display:block;height:1.4em}
+@keyframes cy{0%,27%{transform:none}33%,60%{transform:translateY(-1.4em)}66%,93%{transform:translateY(-2.8em)}100%{transform:translateY(-4.2em)}}
+.slab{position:absolute;width:220px;height:340px;border-radius:8px;box-shadow:-14px 18px 0 -2px #8c94a6,-30px 50px 70px #0009;background:linear-gradient(115deg,transparent 40%,#b8955e88 41%,transparent 43%,transparent 66%,#8a93a855 68%,transparent 71%),linear-gradient(150deg,#fff,#dfe3ea 55%,#f7f5f0);animation:float 6s ease-in-out infinite}
+@keyframes float{50%{translate:0 -22px}}
+.mq{display:flex;width:max-content;gap:48px;animation:mq 22s linear infinite}
+@keyframes mq{to{transform:translateX(50%)}}
+.fx{position:absolute;z-index:50;pointer-events:none;animation:fx 1.1s cubic-bezier(.45,0,.75,.6) forwards}
+.fy{animation:fy 1.1s cubic-bezier(.2,-.6,.4,1) forwards}
+.fs{width:80px;height:80px;margin:-40px;border-radius:10px;box-shadow:0 0 30px 8px #E8B768;animation:fs 1.1s ease-in forwards}
+@keyframes fx{to{transform:translateX(var(--dx))}}
+@keyframes fy{to{transform:translateY(var(--dy))}}
+@keyframes fs{30%{transform:scale(1.5) rotateY(220deg) rotateZ(-12deg)}to{transform:scale(.2) rotateY(1080deg)}}
+.shake{animation:shake .8s}
+@keyframes shake{15%{transform:rotate(-22deg) scale(1.35)}30%{transform:rotate(18deg) scale(1.3)}45%{transform:rotate(-14deg) scale(1.2)}60%{transform:rotate(9deg)}75%{transform:rotate(-4deg)}}
+.pop{animation:pop .7s cubic-bezier(.2,2.4,.4,1)}
+@keyframes pop{from{transform:scale(0)}}
+.ring{position:absolute;inset:0;border-radius:50%;border:3px solid #E8B768;opacity:0;pointer-events:none;animation:ring .9s ease-out}
+@keyframes ring{from{opacity:1}to{opacity:0;transform:scale(3.2)}}
+.sp{position:absolute;left:28px;top:28px;width:8px;height:8px;border-radius:50%;background:#FFD98E;opacity:0;pointer-events:none;animation:sp .9s ease-out}
+@keyframes sp{from{opacity:1}to{opacity:0;transform:rotate(var(--a)) translateX(75px)}}
+@media (prefers-reduced-motion:reduce){.w,.cy>span,.slab,.mq,.shake,.pop,.ring,.sp{animation:none}}
+</style>
+<style>[hidden]{display:none!important}html{scroll-behavior:smooth}</style>
+</head>
+<body>
+<div data-root dir="rtl" style="position:relative;overflow:clip;min-height:100vh;background:#0B1633;color:#F3F5F8;font-family:Tajawal,sans-serif">
+<header style="position:sticky;top:0;z-index:40;display:flex;justify-content:space-between;align-items:center;padding:14px 20px;background:#0B1633ee">
+<div class="h" style="font-size:24px">قصر السيراميك</div>
+<div data-cart style="position:relative;width:64px;height:64px">
+<button id="btn" aria-label="السلة" style="width:64px;height:64px;border-radius:50%;border:1px solid #E8B768;background:#16265a;color:#fff;cursor:pointer">
+<svg aria-hidden="true" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 4h2l2.4 11h10.2L20 7H6"/><circle cx="9" cy="20" r="1.4"/><circle cx="17" cy="20" r="1.4"/></svg>
+</button>
+<span id="badge" hidden style="position:absolute;top:-6px;right:-6px;min-width:28px;height:28px;border-radius:14px;background:#E8B768;color:#0B1633;font-weight:700;font-size:18px;display:flex;align-items:center;justify-content:center"></span>
+<span id="burst"></span>
+<div id="panel" hidden style="position:absolute;top:76px;left:0;width:240px;padding:18px;border-radius:14px;background:#F3F5F8;color:#0B1633;display:flex;flex-direction:column;gap:10px"><b>الكارتونات: <span id="n">0</span></b><span>الإجمالي: <span id="tot">0</span> د.ع</span><a href="tel:07737734961" style="color:#1E3A8A;font-weight:700">اتصل لإكمال الطلب</a></div>
+</div>
+</header>
+
+<section style="display:flex;flex-wrap:wrap;gap:40px;align-items:center;max-width:1180px;margin:0 auto;padding:40px 24px 70px">
+<div style="flex:1 1 340px">
+<h1 class="h" style="margin:0;font-size:clamp(46px,8vw,96px);line-height:1.3">
+<span class="w">أرضك</span> <span class="w" style="animation-delay:.15s">تستحق</span>
+<span class="cy"><span><b>الفخامة</b><b>الهيبة</b><b>الخلود</b><b>الفخامة</b></span></span></h1>
+<p style="font-size:20px;line-height:1.8;max-width:480px">مجموعات البورسلان الإيطالي والإسباني للمشاريع السكنية والمعمارية، بتشطيبات مطفية ولامعة.</p>
+<a href="#shop" class="b" style="display:inline-block;color:#0B1633;text-decoration:none">تصفح المجموعات</a>
+</div>
+<div id="stage" style="flex:1 1 320px;height:460px;position:relative;perspective:1100px">
+<div style="position:absolute;left:50%;top:50%;transform-style:preserve-3d;transform:rotateX(-4deg) rotateY(-16deg);transition:transform .25s">
+<div class="slab" style="left:-190px;top:-200px;transform:translateZ(-140px) rotateZ(-10deg);filter:brightness(.5) sepia(.5)"></div>
+<div class="slab" style="left:-30px;top:-150px;transform:translateZ(-40px) rotateZ(8deg);filter:brightness(.8);animation-delay:-2s"></div>
+<div class="slab" style="left:-120px;top:-180px;transform:translateZ(90px);animation-delay:-4s"></div>
+</div>
+</div>
+</section>
+
+<div aria-hidden="true" style="overflow:hidden;background:#E8B768;color:#0B1633;padding:14px 0;transform:rotate(-2deg) scale(1.04)">
+<div class="mq h" style="font-size:28px;white-space:nowrap"><span>بورسلان إيطالي وإسباني</span><span>ألواح بمقاسات كبيرة</span><span>تجهيز لجميع المحافظات</span><span>ضمان الجودة</span><span>بورسلان إيطالي وإسباني</span><span>ألواح بمقاسات كبيرة</span><span>تجهيز لجميع المحافظات</span><span>ضمان الجودة</span></div>
+</div>
+
+<section id="shop" style="max-width:980px;margin:0 auto;padding:80px 24px">
+<h2 class="h" style="font-size:46px;margin:0 0 32px">المجموعات المتوفرة</h2>
+<div style="display:flex;flex-wrap:wrap;gap:28px">
+<article style="flex:1 1 300px;background:#16265a;border-radius:22px;padding:24px;display:flex;flex-direction:column;gap:12px">
+<div style="height:220px;border-radius:12px;background:linear-gradient(125deg,#d9d3c7,#f4f1ea 40%,#a99c86 42%,#e6e0d3 46%,#cfc6b4);box-shadow:0 22px 30px #0008;transform:perspective(700px) rotateX(16deg)"></div>
+<h3 class="h" style="margin:8px 0 0;font-size:28px">سيراميك ٢١٨</h3>
+<div>إيطاليا، 60×120 سم، 2 م² للكارتون</div>
+<div style="color:#E8B768;font-size:22px;font-weight:700">14,000 د.ع / م²</div>
+<div>سعر الكارتون: 28,000 د.ع</div>
+<button class="b" data-price="28000" data-bg="linear-gradient(125deg,#d9d3c7,#f4f1ea 40%,#a99c86 42%,#e6e0d3 46%,#cfc6b4)">أضف كارتون إلى السلة</button>
+</article>
+<article style="flex:1 1 300px;background:#16265a;border-radius:22px;padding:24px;display:flex;flex-direction:column;gap:12px">
+<div style="height:220px;border-radius:12px;background:linear-gradient(140deg,#fff,#e4e8ee 55%,#9aa6bd 57%,#f5f7fa 60%,#dde2ea);box-shadow:0 22px 30px #0008;transform:perspective(700px) rotateX(16deg)"></div>
+<h3 class="h" style="margin:8px 0 0;font-size:28px">سيراميك828</h3>
+<div>إيطاليا، 80 سم، 1.44 م² للكارتون</div>
+<div style="color:#E8B768;font-size:22px;font-weight:700">4,000 د.ع / م²</div>
+<div>سعر الكارتون: 50,000 د.ع</div>
+<button class="b" data-price="50000" data-bg="linear-gradient(140deg,#fff,#e4e8ee 55%,#9aa6bd 57%,#f5f7fa 60%,#dde2ea)">أضف كارتون إلى السلة</button>
+</article>
+
+</div>
+</section>
+
+<footer style="padding:36px 24px 60px;border-top:1px solid #ffffff22;text-align:center;line-height:2">
+<div>التوصيل خلال 24 إلى 72 ساعة. الاستبدال خلال 14 يوماً. الإرجاع خلال 7 أيام للكارتونات غير المفتوحة.</div>
+<div>بغداد، شارع السعدون، مجمع البناء الحديث. يومياً 9 صباحاً حتى 9 مساءً. <a href="tel:07737734961">07737734961</a></div>
+</footer>
+
+
+</div>
+<script>
+const $=s=>document.querySelector(s);let count=0,total=0,busy=false,timer;
+const root=$('[data-root]'),btn=$('#btn'),badge=$('#badge'),burst=$('#burst'),panel=$('#panel');
+const still=matchMedia('(prefers-reduced-motion: reduce)').matches;
+function make(css,text){const e=document.createElement('div');e.style.cssText='position:fixed;pointer-events:none;z-index:60;'+css;e.textContent=text||'';document.body.append(e);return e}
+function play(e,frames,opt){const an=e.animate(frames,{fill:'both',...opt});an.onfinish=()=>e.remove();return an}
+const spring='cubic-bezier(.32,1.4,.5,1)';
+let island;
+function land(price,bg,name){
+ busy=false;count++;total+=price;
+ const sum=total.toLocaleString('en-US');
+ badge.hidden=false;badge.textContent=$('#n').textContent=count;$('#tot').textContent=sum;
+ if(still)return;
+ const c=btn.getBoundingClientRect(),W=Math.min(310,innerWidth-c.right-24);
+ btn.animate([{transform:'scale(.8)'},{transform:'scale(1.18) rotate(-10deg)'},{transform:'scale(1.05) rotate(7deg)'},{transform:'rotate(-3deg)'},{transform:'none'}],{duration:800,easing:'ease-out'});
+ badge.animate([{transform:'translateY(14px) scale(.4)',opacity:0},{transform:'none',opacity:1}],{duration:600,easing:spring});
+ island?.remove();
+ island=make(`left:${c.right+10}px;top:${c.top}px;width:${W}px;height:${c.height}px;display:flex;align-items:center;gap:10px;padding:8px;direction:rtl;overflow:hidden;white-space:nowrap;border-radius:22px;background:#ffffff1f;border:1px solid #ffffff45;backdrop-filter:blur(22px) saturate(1.8);-webkit-backdrop-filter:blur(22px) saturate(1.8);color:#fff;box-shadow:0 20px 50px #0007`);
+ island.innerHTML=`<div style="flex:none;width:48px;height:48px;border-radius:14px;background:${bg}"></div><div style="font-size:14px;line-height:1.5"><b>✓ ${name}</b><br>الإجمالي ${sum} د.ع</div>`;
+ const shut={clipPath:'inset(0 100% 0 0 round 22px)',transform:'scale(.7)',opacity:0,filter:'blur(10px)'},open={clipPath:'inset(0 0 0 0 round 22px)',transform:'none',opacity:1,filter:'blur(0px)'};
+ island.style.transformOrigin='left center';
+ play(island,[{...shut,easing:spring},{...open,offset:.18},{...open,offset:.85,easing:'ease-in'},shut],{duration:2800});
+}
+function add(b){
+ if(busy)return;const price=+b.dataset.price,bg=b.dataset.bg,card=b.closest('article'),name=card.querySelector('h3').textContent;panel.hidden=true;
+ if(still)return land(price);
+ busy=true;
+ const r=card.firstElementChild.getBoundingClientRect(),c=btn.getBoundingClientRect();
+ const dx=c.left+c.width/2-(r.left+r.width/2),dy=c.top+c.height/2-(r.top+r.height/2);
+ const end=48/r.height;
+ const ghost=make(`left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;border-radius:18px;background:${bg};box-shadow:0 30px 70px #0009`);
+ // split axes make a smooth natural arc
+ const wrap=make('inset:0');wrap.append(ghost);ghost.style.position='absolute';
+ wrap.animate([{transform:'translateX(0)'},{transform:`translateX(${dx}px)`}],{duration:900,easing:'cubic-bezier(.65,0,.35,1)',fill:'forwards'});
+ ghost.animate([{transform:'none'},{transform:`translateY(${dy*.55}px) perspective(900px) rotateX(24deg) rotateY(-18deg) scale(${(1+end)/2.6})`,offset:.45},{transform:`translateY(${dy}px) scale(${end*r.height/r.width},${end})`,borderRadius:'50%',opacity:.4}],{duration:900,easing:'cubic-bezier(.5,0,.2,1)',fill:'forwards'});
+ setTimeout(()=>{wrap.remove();land(price,bg,name)},900);
+}
+document.querySelectorAll('[data-price]').forEach(b=>b.onclick=()=>add(b));
+btn.onclick=()=>panel.hidden=!panel.hidden;
+const stage=$('#stage');
+stage.onpointermove=e=>{const s=stage.getBoundingClientRect();stage.firstElementChild.style.transform=`rotateX(${-((e.clientY-s.top)/s.height-.5)*28}deg) rotateY(${((e.clientX-s.left)/s.width-.5)*44}deg)`};
+</script>
+<style>
+.b{position:relative;overflow:hidden;min-height:54px;touch-action:manipulation}
+.b::after{content:"";position:absolute;top:0;bottom:0;width:40%;left:-60%;background:linear-gradient(100deg,transparent,#fffc,transparent);animation:sheen 3.2s ease-in-out infinite}
+@keyframes sheen{55%,100%{left:130%}}
+.b:hover{box-shadow:0 12px 30px #e8b76866}.b:active{transform:scale(.94)}
+.b:focus-visible{outline:3px solid #fff;outline-offset:3px}
+.rp{position:absolute;width:20px;height:20px;margin:-10px;border-radius:50%;background:#fff;pointer-events:none}
+.spin{display:inline-block;width:20px;height:20px;border:3px solid #0B163344;border-top-color:#0B1633;border-radius:50%;animation:sp360 .6s linear infinite;vertical-align:middle}
+@keyframes sp360{to{rotate:360deg}}
+.more{background:transparent;color:#F3F5F8;border:1.5px solid #E8B768}
+#sheet{position:fixed;inset:0;z-index:30;background:#02040ccc;display:flex;align-items:flex-end;justify-content:center;padding-top:96px}
+#sheet article{width:100%;max-width:560px;max-height:100%;overflow:auto;background:#16265a;border-radius:28px 28px 0 0;padding:22px;display:flex;flex-direction:column;gap:12px}
+#sheet dl{display:grid;grid-template-columns:auto 1fr;gap:6px 20px;margin:0}#sheet dt{color:#E8B768}#sheet dd{margin:0}
+@media (prefers-reduced-motion:reduce){.b::after{animation:none;display:none}}
+</style>
+<script>
+(()=>{
+const info={'28000':{'المنشأ':'إيطاليا','القياس':'60×120 سم','مساحة الكارتون':'2 م²','سعر المتر':'14,000 د.ع','سعر الكارتون':'28,000 د.ع','الحالة':'كمية محدودة'},
+'50000':{'المنشأ':'إيطاليا','العلامة':'لافرينياااا','القياس':'80 سم','مساحة الكارتون':'1.44 م²','القطع':'11 قطعة','اللون':'أبيض','السطح':'مطفي','الاستخدام':'جدران','سعر المتر':'4,000 د.ع','سعر الكارتون':'50,000 د.ع','سعر القطعة':'4,545 د.ع','SKU':'6060','الباركود':'798724478740'}};
+let sheet;
+const close=()=>{if(sheet){sheet.remove();sheet=null}};
+function open(b){
+ close();const {price,bg}=b.dataset,name=b.closest('article').querySelector('h3').textContent;
+ sheet=document.createElement('div');sheet.id='sheet';
+ sheet.innerHTML=`<article role="dialog" aria-modal="true" aria-label="${name}"><div style="flex:none;height:200px;border-radius:14px"></div><h3 class="h" style="margin:0;font-size:30px">${name}</h3><dl>${Object.entries(info[price]).map(([k,v])=>`<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl><button class="b go">أضف كارتون إلى السلة</button><button class="b more x">إغلاق</button></article>`;
+ document.body.append(sheet);
+ const card=sheet.firstElementChild;card.firstElementChild.style.background=bg;
+ const go=sheet.querySelector('.go');go.dataset.price=price;go.dataset.bg=bg;
+ go.onclick=()=>{if(busy)return;add(go);close()};
+ sheet.querySelector('.x').onclick=close;sheet.onclick=e=>{if(e.target===sheet)close()};
+ if(!still)card.animate([{transform:'translateY(100%)'},{transform:'none'}],{duration:500,easing:'cubic-bezier(.2,.9,.2,1)'});
+}
+addEventListener('keydown',e=>{if(e.key==='Escape')close()});
+// card buttons: details + loading state
+document.querySelectorAll('button[data-price]').forEach(b=>{
+ const m=document.createElement('button');m.className='b more';m.textContent='التفاصيل';m.onclick=()=>open(b);b.after(m);
+ const label=b.textContent;
+ b.onclick=()=>{if(busy)return;add(b);if(still)return;
+  b.innerHTML='<span class="spin"></span>';
+  setTimeout(()=>b.textContent='✓ تمت الإضافة',900);setTimeout(()=>b.textContent=label,2400)};
+});
+// ripple
+addEventListener('pointerdown',e=>{const b=e.target.closest('.b');if(!b||still)return;
+ const r=b.getBoundingClientRect(),d=document.createElement('span');d.className='rp';
+ d.style.left=e.clientX-r.left+'px';d.style.top=e.clientY-r.top+'px';b.append(d);
+ d.animate([{transform:'scale(0)',opacity:.7},{transform:'scale(24)',opacity:0}],600).onfinish=()=>d.remove()});
+})();
+</script>
+</body>
+</html>

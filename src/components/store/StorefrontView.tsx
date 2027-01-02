@@ -29,6 +29,7 @@ import { db } from '../../firebase';
 import { idbGet, idbSet, singleFlight } from '../../services/browserComputeEngine';
 import { fetchBranchPricingSmart } from '../../services/catalogCacheService';
 import { trackFirestoreOp, trackSavedReads } from '../../services/firestoreQuotaTracker';
+import { triggerAppleFlyToCart } from '../../services/appleCartMotion';
 import { useStore } from '../../contexts/StoreContext';
 import type {
   AdvertisementRecord,
@@ -41,6 +42,7 @@ import type {
 import {
   AVAILABILITY_LABELS,
   buildWhatsAppInquiryUrl,
+  calculateCeramicQuantity,
   formatCurrencyAmount,
   sanitizeHexColor,
   sanitizeImageUrl,
@@ -295,17 +297,7 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [branchDraftItems, setBranchDraftItems] = useState<CartItem[]>([]);
   const cartButtonRef = useRef<HTMLButtonElement>(null);
-  const [cartShakeKey, setCartShakeKey] = useState(0);
-  const [flyingItems, setFlyingItems] = useState<
-    {
-      id: number;
-      imgUrl: string;
-      startX: number;
-      startY: number;
-      endX: number;
-      endY: number;
-    }[]
-  >([]);
+  const cartBadgeRef = useRef<HTMLSpanElement>(null);
 
   const { scrollYProgress } = useScroll();
   const progressScaleX = useSpring(scrollYProgress, {
@@ -524,53 +516,47 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
     setDrawerOpen(true);
   };
 
-  const triggerFlyToCart = (product: ProductRecord, sourceRect?: DOMRect | null) => {
-    const targetRect = cartButtonRef.current?.getBoundingClientRect();
-    if (!sourceRect || !targetRect) {
-      setCartShakeKey((k) => k + 1);
-      return;
-    }
-    const id = Date.now() + Math.floor(Math.random() * 1000);
-    const startX = sourceRect.left + sourceRect.width / 2 - 28;
-    const startY = sourceRect.top + sourceRect.height / 2 - 28;
-    const endX = targetRect.left + targetRect.width / 2 - 28;
-    const endY = targetRect.top + targetRect.height / 2 - 28;
-    setFlyingItems((prev) => [
-      ...prev,
-      { id, imgUrl: product.imageUrls[0] || '', startX, startY, endX, endY },
-    ]);
-    setTimeout(() => {
-      setCartShakeKey((k) => k + 1);
-    }, 520);
-    setTimeout(() => {
-      setFlyingItems((prev) => prev.filter((item) => item.id !== id));
-    }, 760);
-  };
-
   const handleAddWithAnimation = (
     product: ProductRecord,
     unit: SaleUnit,
     qty: number,
     sourceRect?: DOMRect | null
   ) => {
-    if (isBranchMode) {
-      handleAddBranchToCart(product, unit, qty);
-    } else {
-      addToCart(product, unit, qty);
-    }
-    triggerFlyToCart(product, sourceRect);
-  };
+    const currentList = isBranchMode ? branchDraftItems : cart;
+    const pricingObj = isBranchMode
+      ? branchPricingMap[product.id] ?? null
+      : pricingMap[product.id] ?? null;
 
-  const handleQuickAdd = (e: React.MouseEvent<HTMLButtonElement>, product: ProductRecord) => {
-    e.stopPropagation();
-    const defaultUnit: SaleUnit = product.saleUnits?.includes('carton')
-      ? 'carton'
-      : product.saleUnits?.[0] || 'carton';
-    const cardImg =
-      (e.currentTarget.closest('article')?.querySelector('img') as HTMLElement | null) ||
-      e.currentTarget;
-    const rect = cardImg.getBoundingClientRect();
-    handleAddWithAnimation(product, defaultUnit, 1, rect);
+    // Estimate updated cart subtotal for the Dynamic Island glass notification
+    let runningTotal = currentList.reduce((sum, item) => {
+      const c = calculateCeramicQuantity(item.product, item.pricing, item.saleUnit, item.quantity);
+      return sum + (c?.subtotal || 0);
+    }, 0);
+    const addedCalc = calculateCeramicQuantity(
+      product,
+      showPrices ? pricingObj : null,
+      unit,
+      qty
+    );
+    runningTotal += addedCalc?.subtotal || 0;
+    const totalLabel =
+      showPrices && runningTotal > 0 ? formatCurrencyAmount(runningTotal, settings.currency) : undefined;
+
+    triggerAppleFlyToCart({
+      sourceRect,
+      targetEl: cartButtonRef.current,
+      badgeEl: cartBadgeRef.current,
+      imageUrl: product.imageUrls[0] || '',
+      productName: product.name,
+      totalLabel,
+      onLand: () => {
+        if (isBranchMode) {
+          handleAddBranchToCart(product, unit, qty);
+        } else {
+          addToCart(product, unit, qty);
+        }
+      },
+    });
   };
 
   const activeCart = isBranchMode ? branchDraftItems : cart;
@@ -715,18 +701,13 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
                   ref={cartButtonRef}
                   type="button"
                   onClick={() => setDrawerOpen(true)}
-                  className={`btn-shimmer flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full bg-[var(--store-accent,#1E1D1B)] px-5 py-2 text-xs font-medium text-[#FAF9F6] shadow-md transition hover:scale-[1.03] hover:shadow-lg active:scale-95 ${
-                    cartShakeKey > 0 ? 'animate-cart-shake' : ''
-                  }`}
-                  key={cartShakeKey}
+                  className="btn-shimmer flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full bg-[var(--store-accent,#1E1D1B)] px-5 py-2 text-xs font-medium text-[#FAF9F6] shadow-md transition hover:scale-[1.03] hover:shadow-lg active:scale-95"
                 >
                   <ShoppingBag className="h-4 w-4" />
                   <span>السلة</span>
                   <span
-                    key={`badge-${activeCart.length}-${cartShakeKey}`}
-                    className={`rounded-full bg-[#C8A97E] px-1.5 py-0.5 font-mono text-[11px] font-bold leading-none tabular-nums text-[#141311] ${
-                      cartShakeKey > 0 ? 'animate-cart-badge-pop' : ''
-                    }`}
+                    ref={cartBadgeRef}
+                    className="rounded-full bg-[#C8A97E] px-1.5 py-0.5 font-mono text-[11px] font-bold leading-none tabular-nums text-[#141311]"
                   >
                     {activeCart.length}
                   </span>
@@ -1060,12 +1041,21 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
                           )}
                         </div>
 
-                        {/* Ultra-clean product name only outside — full details open inside on tap */}
-                        <div className="flex flex-1 flex-col items-center justify-center px-3 py-3.5 text-center sm:px-4 sm:py-4">
+                        {/* Clean product name + clear التفاصيل cue underneath */}
+                        <div className="flex flex-1 flex-col items-center justify-between gap-2.5 px-3 py-3.5 text-center sm:px-4 sm:py-4">
                           <h3 className="line-clamp-2 text-sm font-bold leading-snug tracking-tight text-[#171717] transition-colors group-hover:text-[#8C6D46] sm:text-[15px]">
                             {product.name}
                           </h3>
-                          <span className="mt-1.5 h-0.5 w-6 rounded-full bg-[#E2DFD9] transition-all duration-300 group-hover:w-12 group-hover:bg-[#C8A97E]" />
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleProductClick(product);
+                            }}
+                            className="btn-shimmer inline-flex w-full items-center justify-center rounded-xl border border-[#DFDBD2] bg-[#F7F6F3] px-3 py-2 text-xs font-bold text-[#1E1D1B] transition-all duration-300 group-hover:border-[#1E1D1B] group-hover:bg-[#1E1D1B] group-hover:text-[#F5E4C3]"
+                          >
+                            التفاصيل
+                          </button>
                         </div>
                       </motion.article>
 
@@ -1286,40 +1276,6 @@ export function StorefrontView({ branchSlug, onNavigate }: StorefrontViewProps) 
           whatsappNumber={activeWhatsapp}
         />
 
-        {/* 3D Flying-to-Cart Visual Animation Layer */}
-        <div className="pointer-events-none fixed inset-0 z-[80] overflow-hidden" style={{ perspective: '900px' }}>
-          {flyingItems.map((item) => (
-            <motion.div
-              key={item.id}
-              initial={{
-                x: item.startX,
-                y: item.startY,
-                scale: 1,
-                rotateY: 0,
-                rotateZ: 0,
-                opacity: 1,
-              }}
-              animate={{
-                x: [item.startX, (item.startX + item.endX) / 2, item.endX],
-                y: [item.startY, Math.min(item.startY, item.endY) - 90, item.endY],
-                scale: [1, 1.18, 0.25],
-                rotateY: [0, 180, 360],
-                rotateZ: [0, -14, 18],
-                opacity: [1, 0.95, 0.15],
-              }}
-              transition={{ duration: 0.68, ease: [0.22, 1, 0.36, 1] }}
-              className="fixed left-0 top-0 h-14 w-14 overflow-hidden rounded-xl border-2 border-[#C8A97E] bg-white shadow-[0_14px_30px_rgba(24,24,27,0.35)]"
-            >
-              {item.imgUrl ? (
-                <img src={item.imgUrl} alt="" className="h-full w-full object-cover" />
-              ) : (
-                <div className="flex h-full w-full items-center justify-center bg-[#18181B] text-[#C8A97E]">
-                  <ShoppingBag className="h-6 w-6" />
-                </div>
-              )}
-            </motion.div>
-          ))}
-        </div>
       </div>
     </MotionConfig>
   );

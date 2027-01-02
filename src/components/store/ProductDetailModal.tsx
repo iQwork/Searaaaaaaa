@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Box,
@@ -68,6 +68,8 @@ export function ProductDetailModal({
   const [quantity, setQuantity] = useState<number>(1);
   const [activeTab, setActiveTab] = useState<DetailTab>('specs');
   const [addedToast, setAddedToast] = useState(false);
+  const [isLaunching, setIsLaunching] = useState(false);
+  const galleryImageRef = useRef<HTMLDivElement>(null);
 
   const calc = useMemo(() => {
     if (!product) return null;
@@ -94,11 +96,19 @@ export function ProductDetailModal({
       : 0;
 
   const handleAdd = (e?: React.MouseEvent<HTMLButtonElement>) => {
+    if (isLaunching) return;
     const safeQty = saleUnit === 'sqm' ? Math.max(0.1, quantity) : Math.max(1, Math.round(quantity));
-    const rect = e?.currentTarget.getBoundingClientRect() ?? null;
+    const rect =
+      galleryImageRef.current?.getBoundingClientRect() ??
+      e?.currentTarget.getBoundingClientRect() ??
+      null;
+    setIsLaunching(true);
     onAddToCart(product, saleUnit, safeQty, rect);
-    setAddedToast(true);
-    setTimeout(() => setAddedToast(false), 1800);
+    window.setTimeout(() => {
+      setIsLaunching(false);
+      setAddedToast(true);
+    }, 900);
+    window.setTimeout(() => setAddedToast(false), 2400);
   };
 
   return (
@@ -133,7 +143,10 @@ export function ProductDetailModal({
             <div className="grid grid-cols-1 gap-8 lg:grid-cols-2 lg:gap-10">
               {/* Gallery Column */}
               <div className="space-y-3">
-                <div className="aspect-square w-full overflow-hidden rounded-2xl border border-[#E4E7EC] bg-[#F2F4F7]">
+                <div
+                  ref={galleryImageRef}
+                  className="aspect-square w-full overflow-hidden rounded-2xl border border-[#E4E7EC] bg-[#F2F4F7]"
+                >
                   <SafeImage
                     src={activeImg}
                     alt={product.name}
@@ -303,14 +316,21 @@ export function ProductDetailModal({
                     <button
                       type="button"
                       onClick={(e) => handleAdd(e)}
-                      className={`flex h-12 flex-1 items-center justify-center gap-2 rounded-lg px-6 text-sm font-semibold text-white shadow-[0_1px_2px_rgba(16,24,40,0.05)] transition active:scale-[0.98] ${
+                      disabled={isLaunching}
+                      className={`btn-shimmer flex h-12 flex-1 items-center justify-center gap-2 rounded-lg px-6 text-sm font-semibold text-white shadow-[0_1px_2px_rgba(16,24,40,0.05)] transition active:scale-[0.96] disabled:cursor-wait ${
                         addedToast
                           ? 'bg-[#12B76A]'
                           : 'bg-[#465FFF] hover:bg-[#3641F5]'
                       }`}
                     >
-                      <ShoppingBag className="h-4 w-4" />
-                      {addedToast ? 'تمت الإضافة إلى السلة' : 'إضافة إلى السلة'}
+                      {isLaunching ? (
+                        <span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" />
+                      ) : (
+                        <>
+                          <ShoppingBag className="h-4 w-4" />
+                          {addedToast ? 'تمت الإضافة إلى السلة' : 'إضافة إلى السلة'}
+                        </>
+                      )}
                     </button>
                   ) : isBranchMode && onRequestBranchOrder ? (
                     <button
